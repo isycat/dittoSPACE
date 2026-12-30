@@ -81,16 +81,13 @@ class ClaudeWakeStoreTest {
                 status: idle
         """.trimIndent()
 
-        val (coords, runtimes) = ClaudeWakeStore.parseLegacyWakeTasksYaml(yaml)
+        val coords = ClaudeWakeStore.parseLegacyWakeTasksYaml(yaml)
         assertEquals(
             "https://api.anthropic.com/v1/claude_code/routines/trig_01Example123/fire",
             coords["examplecad-claude-2"],
         )
         assertFalse("bad-host" in coords)
-        assertEquals(
-            "https://api.anthropic.com/v1/claude_code/routines/trig_01RelayTest123/fire",
-            runtimes["claude-2"],
-        )
+        assertFalse("claude-2" in coords)
         assertEquals(
             "trig_01Example123",
             ClaudeWakeStore.extractTriggerId(coords["examplecad-claude-2"]!!),
@@ -98,7 +95,7 @@ class ClaudeWakeStoreTest {
     }
 
     @Test
-    fun coordinatorAndRuntimeWakeTaskEndpointsUpdateStatusAndFireCleanly() = testApplication {
+    fun coordinatorWakeTaskEndpointUpdatesStatusAndFireCleanly() = testApplication {
         val fired = mutableListOf<Triple<String, String, String>>()
         val wakeStore = ClaudeWakeStore(
             fireOverride = { url, tok, text ->
@@ -129,7 +126,6 @@ class ClaudeWakeStoreTest {
                     verifier = ownerVerifier(),
                     companionAuth = null,
                     coordinators = registry,
-                    claudeWakeStore = wakeStore,
                 ).install(this)
             }
         }
@@ -184,19 +180,6 @@ class ClaudeWakeStoreTest {
         )
         val now = registry.get("examplecad-claude-2")!!
         assertEquals(WakeTaskStatus("trig_01New", true), registry.wakeTaskOf(now))
-
-        // An account's relay task cannot reach a project coordinator, so it does not make the runtime wakeable
-        val rtRes = client.put("/api/runtimes/claude-2/wake-task") {
-            cookie("__session", "ok")
-            contentType(ContentType.Application.Json)
-            setBody(
-                """{"fire_url":"https://api.anthropic.com/v1/claude_code/routines/trig_01Fallback999/fire","token":"sk-ant-oat01-rt"}""",
-            )
-        }
-        assertEquals(HttpStatusCode.OK, rtRes.status)
-        val rts = json.parseToJsonElement(client.get("/api/runtimes") { cookie("__session", "ok") }.bodyAsText()).jsonObject
-        val claude2 = rts["runtimes"]!!.jsonArray.single().jsonObject
-        assertFalse(claude2["wake_ready"]!!.jsonPrimitive.boolean)
     }
 
     @Test

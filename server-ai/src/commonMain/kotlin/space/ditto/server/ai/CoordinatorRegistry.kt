@@ -1417,8 +1417,6 @@ class CoordinatorRegistry(
     private suspend fun enrichRuntime(rt: RuntimeInfo, coords: List<CoordinatorRecord>): RuntimeInfo {
         val rtCoords = coords.filter { it.runtime.equals(rt.id, ignoreCase = true) }.map { it.id }
         val isClaude = rt.kind.equals("claude", ignoreCase = true) || rt.id.contains("claude", ignoreCase = true)
-        // Each Claude coordinator needs its own wake task: the account's relay task cannot reach it.
-        val wakeReady = if (isClaude) false else null
         val used = lastUse.ofApp(rt.id)
         val state = used?.let(lastUse::state)
         return rt.copy(
@@ -1428,7 +1426,6 @@ class CoordinatorRegistry(
             coordinators = rtCoords,
             lastSeen = used?.let(::formatEpochMillisIso),
             state = state,
-            wakeReady = wakeReady,
         )
     }
 

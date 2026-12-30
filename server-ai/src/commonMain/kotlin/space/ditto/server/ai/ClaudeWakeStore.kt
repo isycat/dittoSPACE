@@ -35,7 +35,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  *   never in Firestore or files.
  * - Fire URLs are strictly validated to `https://api.anthropic.com/v1/claude_code/routines/trig_.../fire`
  *   so untrusted input can never redirect requests to another host.
- * - On cold start, migrates legacy `wake_tasks:` and `runtime_wake_tasks:` fire URLs from
+ * - On cold start, migrates legacy `wake_tasks:` fire URLs from
  *   `DS_STATE_GCS` (`state.yaml`) so previously configured Claude coordinators stay wakeable.
  */
 @OptIn(ExperimentalEncodingApi::class)
@@ -56,9 +56,7 @@ class ClaudeWakeStore(
 
     /** Coordinator ID -> Anthropic routine fire URL. */
     private val coordinatorFireUrls = linkedMapOf<String, String>()
-    /** Runtime ID -> fallback Anthropic routine fire URL. */
-    private val runtimeFireUrls = linkedMapOf<String, String>()
-    /** Secret Manager key (`coordinator:<id>` or `runtime:<id>`) -> routine fire token. */
+    /** Secret Manager key (`coordinator:<id>`) -> routine fire token. Keys of other kinds are kept as they are. */
     private val secretTokens = linkedMapOf<String, String>()
 
     private val cleanSecretResource: String = secretResource.trim().trimEnd('/')
@@ -73,15 +71,13 @@ class ClaudeWakeStore(
     /** Reads everything again. A failed read leaves what is in memory and is tried again at the next call. */
     private suspend fun load(): Result<Unit> = runCatching {
         val fetchedTokens = fetchSecretTokens()
-        val (fsCoords, fsRuntimes) = fetchFirestoreFireUrls()
-        val (legacyCoords, legacyRuntimes) = fetchLegacyStateFireUrls()
+        val fsCoords = fetchFirestoreFireUrls()
+        val legacyCoords = fetchLegacyStateFireUrls()
 
         mutex.withLock {
             secretTokens.putAll(fetchedTokens)
             for ((k, v) in legacyCoords) if (k !in coordinatorFireUrls) coordinatorFireUrls[k] = v
             coordinatorFireUrls.putAll(fsCoords)
-            for ((k, v) in legacyRuntimes) if (k !in runtimeFireUrls) runtimeFireUrls[k] = v
-            runtimeFireUrls.putAll(fsRuntimes)
             loaded = true
         }
     }
@@ -126,35 +122,12 @@ class ClaudeWakeStore(
         }
         persistSecretTokens(nextTokens)
 
-        val nextCoordUrls = mutex.withLock {
+        val nextUrls = mutex.withLock {
             secretTokens["coordinator:$safeId"] = cleanToken
             coordinatorFireUrls[safeId] = cleanUrl
-            LinkedHashMap(coordinatorFireUrls) to LinkedHashMap(runtimeFireUrls)
+            LinkedHashMap(coordinatorFireUrls)
         }
-        persistFirestoreFireUrls(nextCoordUrls.first, nextCoordUrls.second)
-        extractTriggerId(cleanUrl).orEmpty()
-    }
-
-    suspend fun saveRuntimeWakeTask(runtimeId: String, fireUrl: String, token: String): String = saveMutex.withLock {
-        val safeId = SecurityValidators.safePathSegment(runtimeId.trim())
-            ?: throw IllegalArgumentException("invalid runtime id")
-        val cleanUrl = fireUrl.trim()
-        val cleanToken = token.trim()
-        require(isValidFireUrl(cleanUrl)) { "fire_url must be https://api.anthropic.com/v1/claude_code/routines/trig_.../fire" }
-        requireToken(cleanToken)
-        reloadBeforeSaving()
-
-        val nextTokens = mutex.withLock {
-            LinkedHashMap(secretTokens).apply { put("runtime:$safeId", cleanToken) }
-        }
-        persistSecretTokens(nextTokens)
-
-        val nextUrls = mutex.withLock {
-            secretTokens["runtime:$safeId"] = cleanToken
-            runtimeFireUrls[safeId] = cleanUrl
-            LinkedHashMap(coordinatorFireUrls) to LinkedHashMap(runtimeFireUrls)
-        }
-        persistFirestoreFireUrls(nextUrls.first, nextUrls.second)
+        persistFirestoreFireUrls(nextUrls)
         extractTriggerId(cleanUrl).orEmpty()
     }
 
@@ -170,9 +143,8 @@ class ClaudeWakeStore(
     }
 
     /**
-     * Sends wake [wakeId], with the messages in [batch], through [coordinatorId]'s own wake task. There is no
-     * fallback to the runtime's relay task: that run cannot reach a project coordinator. Returns the id of the session
-     * that Claude started for it, or "" when its answer names none.
+     * Sends wake [wakeId], with the messages in [batch], through [coordinatorId]'s own wake task. Returns the id
+     * of the session that Claude started for it, or "" when its answer names none.
      */
     suspend fun fireCoordinator(coordinatorId: String, wakeId: String, batch: List<WakeDelivery>, lineStart: String): Result<String> {
         ensureLoaded()
@@ -261,41 +233,30 @@ class ClaudeWakeStore(
         }
     }
 
-    private suspend fun fetchFirestoreFireUrls(): Pair<Map<String, String>, Map<String, String>> {
-        val fs = firestore ?: return emptyMap<String, String>() to emptyMap()
-        val doc = fs.getDocument(DOC_WAKE_TASKS) ?: return emptyMap<String, String>() to emptyMap()
-        fun readMap(field: String): Map<String, String> {
-            val obj = doc.fields[field] as? JsonObject ?: return emptyMap()
-            return buildMap {
-                for ((k, v) in obj) {
-                    val url = (v as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                    if (k.isNotBlank() && isValidFireUrl(url)) put(k, url)
-                }
+    private suspend fun fetchFirestoreFireUrls(): Map<String, String> {
+        val doc = firestore?.getDocument(DOC_WAKE_TASKS) ?: return emptyMap()
+        val urls = doc.fields["coordinators"] as? JsonObject ?: return emptyMap()
+        return buildMap {
+            for ((k, v) in urls) {
+                val url = (v as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (k.isNotBlank() && isValidFireUrl(url)) put(k, url)
             }
         }
-        return readMap("coordinators") to readMap("runtimes")
     }
 
-    private suspend fun persistFirestoreFireUrls(
-        coordUrls: Map<String, String>,
-        runtimeUrls: Map<String, String>,
-    ) {
+    private suspend fun persistFirestoreFireUrls(coordUrls: Map<String, String>) {
         val fs = firestore ?: return
         val fields = buildJsonObject {
             put("coordinators", buildJsonObject {
                 for ((k, v) in coordUrls) put(k, v)
             })
-            put("runtimes", buildJsonObject {
-                for ((k, v) in runtimeUrls) put(k, v)
-            })
         }
         fs.patchDocument(DOC_WAKE_TASKS, fields)
     }
 
-    private suspend fun fetchLegacyStateFireUrls(): Pair<Map<String, String>, Map<String, String>> {
-        val loader = legacyStateLoader ?: return emptyMap<String, String>() to emptyMap()
+    private suspend fun fetchLegacyStateFireUrls(): Map<String, String> {
+        val loader = legacyStateLoader ?: return emptyMap()
         val raw = runCatching { loader() }.getOrNull().orEmpty()
-        if (raw.isBlank()) return emptyMap<String, String>() to emptyMap()
         return parseLegacyWakeTasksYaml(raw)
     }
 
@@ -373,13 +334,12 @@ class ClaudeWakeStore(
             FIRE_URL_RE.matchEntire(fireUrl.trim())?.groupValues?.getOrNull(1)
 
         /**
-         * Parses `wake_tasks:` and `runtime_wake_tasks:` blocks from legacy `state.yaml`
+         * Parses the `wake_tasks:` block from legacy `state.yaml`
          * (zero secret material — only `fire_url` strings).
          */
-        fun parseLegacyWakeTasksYaml(raw: String): Pair<Map<String, String>, Map<String, String>> {
+        fun parseLegacyWakeTasksYaml(raw: String): Map<String, String> {
             val coords = linkedMapOf<String, String>()
-            val runtimes = linkedMapOf<String, String>()
-            var section = "" // "wake_tasks" | "runtime_wake_tasks"
+            var inSection = false
             var sectionIndent = -1
             var currentKey = ""
             var keyIndent = -1
@@ -389,20 +349,20 @@ class ClaudeWakeStore(
                 if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
                 val indent = rawLine.indexOfFirst { it != ' ' }.let { if (it < 0) 0 else it }
 
-                if (trimmed == "wake_tasks:" || trimmed == "runtime_wake_tasks:") {
-                    section = trimmed.removeSuffix(":")
+                if (trimmed == "wake_tasks:") {
+                    inSection = true
                     sectionIndent = indent
                     currentKey = ""
                     keyIndent = -1
                     continue
                 }
-                if (section.isNotEmpty() && indent <= sectionIndent) {
-                    section = ""
+                if (inSection && indent <= sectionIndent) {
+                    inSection = false
                     currentKey = ""
                     keyIndent = -1
                     continue
                 }
-                if (section.isEmpty()) continue
+                if (!inSection) continue
 
                 if (trimmed.endsWith(":") && !trimmed.startsWith("fire_url:") && !trimmed.startsWith("token_enc:")) {
                     if (keyIndent < 0 || indent <= keyIndent) {
@@ -413,13 +373,10 @@ class ClaudeWakeStore(
                 }
                 if (currentKey.isNotEmpty() && trimmed.startsWith("fire_url:")) {
                     val url = trimmed.removePrefix("fire_url:").trim().trim('"', '\'')
-                    if (isValidFireUrl(url)) {
-                        if (section == "wake_tasks") coords[currentKey] = url
-                        else runtimes[currentKey] = url
-                    }
+                    if (isValidFireUrl(url)) coords[currentKey] = url
                 }
             }
-            return coords to runtimes
+            return coords
         }
     }
 }

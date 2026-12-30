@@ -165,7 +165,6 @@ class AiServerPlugin(
                     companionAuth = companionAuth,
                     coordinators = coordinators,
                     github = github,
-                    claudeWakeStore = claudeWakeStore,
                     accessControl = accessControl,
                 ).install(routing)
             }

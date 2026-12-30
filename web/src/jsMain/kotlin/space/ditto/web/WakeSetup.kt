@@ -16,15 +16,14 @@ import space.ditto.web.ui.T
 import kotlin.js.json
 
 /**
- * "Claude wake" for a Claude runtime (Claude 1, Claude 2): the dittoSPACE relay routine's API trigger
- * URL and token are pasted here and go straight to PUT /api/runtimes/{id}/wake-task (stored encrypted), never through
- * chat. One routine per Claude account wakes all of its coordinators.
+ * The wake task of a Claude coordinator: its API trigger URL and token are pasted here and go straight to
+ * PUT /api/coordinators/{id}/wake-task (stored encrypted), never through chat.
  */
 object WakeSetup {
-    /** PUT target: /api/coordinators/{id}/wake-task (per coordinator) or /api/runtimes/{id}/wake-task (fallback). */
+    /** PUT target: /api/coordinators/{id}/wake-task. */
     var path: String? by mutableStateOf(null)
     var label: String by mutableStateOf("")
-    /** The routine to open: this project's "dittoSPACE wake" task, or the account's relay routine. */
+    /** The routine to open: this project's "dittoSPACE wake" task. */
     var routine: String by mutableStateOf("")
     /** Direct link to the task on claude.ai when its trigger id is known. */
     var taskUrl: String by mutableStateOf("https://claude.ai/code/routines")
@@ -38,11 +37,6 @@ object WakeSetup {
         val ok = trigger != null && Regex("^trig_[A-Za-z0-9]+$").matches(trigger)
         taskUrl = if (ok) "https://claude.ai/code/routines/$trigger" else "https://claude.ai/code/routines"
         fireUrl = if (ok) "https://api.anthropic.com/v1/claude_code/routines/$trigger/fire" else null
-    }
-    fun forRuntime(id: String, runtimeLabel: String) {
-        if (!SAFE_ID.matches(id)) return
-        val enc = js("encodeURIComponent")(id) as String
-        label = runtimeLabel; routine = "the dittoSPACE relay routine on $runtimeLabel"; path = "/api/runtimes/$enc/wake-task"; taskUrl = "https://claude.ai/code/routines"; fireUrl = null
     }
 }
 

@@ -395,14 +395,6 @@ class AiGranularPermissionsTest {
             }
             assertEquals(HttpStatusCode.Forbidden, denyCoordWake.status, "coordinator wake-task denied for $deniedCookie")
             assertEquals("ROBOTS_WAKE_WRITE", CoreJson.parseToJsonElement(denyCoordWake.bodyAsText()).jsonObject["permission"]?.jsonPrimitive?.content)
-
-            val denyRtWake = client.put("/api/runtimes/claude-1/wake-task") {
-                cookie("__session", deniedCookie)
-                contentType(ContentType.Application.Json)
-                setBody(wakeBody)
-            }
-            assertEquals(HttpStatusCode.Forbidden, denyRtWake.status, "runtime wake-task denied for $deniedCookie")
-            assertEquals("ROBOTS_WAKE_WRITE", CoreJson.parseToJsonElement(denyRtWake.bodyAsText()).jsonObject["permission"]?.jsonPrimitive?.content)
         }
 
         val okCoordWake = client.put("/api/coordinators/demo-claude/wake-task") {
@@ -411,13 +403,6 @@ class AiGranularPermissionsTest {
             setBody(wakeBody)
         }
         assertEquals(HttpStatusCode.OK, okCoordWake.status, okCoordWake.bodyAsText())
-
-        val okRtWake = client.put("/api/runtimes/claude-1/wake-task") {
-            cookie("__session", "waker")
-            contentType(ContentType.Application.Json)
-            setBody(wakeBody)
-        }
-        assertEquals(HttpStatusCode.OK, okRtWake.status, okRtWake.bodyAsText())
 
         // Coordinator DELETE enforces ROBOTS_MANAGE (denied for member and waker, allowed for mgr)
         for (deniedCookie in listOf("member", "waker")) {

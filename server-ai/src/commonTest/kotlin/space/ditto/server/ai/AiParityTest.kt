@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
 
 class AiParityTest {
     @Test
-    fun oauthMetadataCompanionPresenceAndRelayHeaderWork() = testApplication {
+    fun oauthMetadataCompanionPresenceWork() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
         val verifier = SessionVerifier { if (it == "remy") MemberPrincipal(remy) else null }
         val plugin = AiServerPlugin(

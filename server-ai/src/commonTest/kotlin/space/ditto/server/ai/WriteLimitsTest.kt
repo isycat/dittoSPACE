@@ -155,7 +155,7 @@ class WriteLimitsTest {
     @Test
     fun everyToolIsEitherLimitedOrKnownToBeFree() {
         val free = setOf(
-            "whoami", "register", "deregister", "lawbook_read", "inbox_read", "wake_relay", "wake_error", "agent_status", "pause", "unpause",
+            "whoami", "register", "deregister", "lawbook_read", "inbox_read", "wake_error", "agent_status", "pause", "unpause",
             "project_list", "people_list", "tag_schema", "chat_channels", "chat_read", "chat_search",
             "task_list", "task_count_unapproved", "task_get", "claim_acquire", "claim_release", "claim_renew",
             "roadmap_list", "roadmap_get", "wiki_spaces", "wiki_list", "wiki_get", "wiki_history", "wiki_search", "image_get",

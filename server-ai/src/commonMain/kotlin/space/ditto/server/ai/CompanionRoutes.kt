@@ -41,13 +41,6 @@ data class RuntimeInfo(
     /** Last recorded call from this app and what it means (connected | idle); null when not known. */
     @SerialName("last_seen") val lastSeen: String? = null,
     val state: String? = null,
-    @SerialName("wake_ready") val wakeReady: Boolean? = null,
-)
-
-@Serializable
-private data class RuntimeWakeTaskReq(
-    @SerialName("fire_url") val fireUrl: String = "",
-    val token: String = "",
 )
 
 @Serializable
@@ -105,7 +98,7 @@ fun interface CompanionAuthenticator {
 }
 
 /**
- * Isolated companion/runtime endpoints and Claude wake relay header builder in :server-ai.
+ * Isolated companion/runtime endpoints in :server-ai.
  */
 class CompanionRoutes(
     private val verifier: SessionVerifier,
@@ -113,7 +106,6 @@ class CompanionRoutes(
     private val coordinators: CoordinatorRegistry,
     private val runtimesProvider: (suspend () -> List<RuntimeInfo>)? = null,
     private val github: GitHubClient? = null,
-    private val claudeWakeStore: ClaudeWakeStore? = coordinators.claudeWakeStore,
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
 ) {
@@ -227,41 +219,6 @@ class CompanionRoutes(
                             put("id", res.id)
                         }),
                     )
-                }
-            }
-        }
-
-        routing.put("/api/runtimes/{id}/wake-task") {
-            call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_WAKE_WRITE)) {
-                    return@requireMember
-                }
-                val store = claudeWakeStore ?: run {
-                    call.respondJson(HttpStatusCode.ServiceUnavailable, """{"error":"wake_secret_unconfigured"}""")
-                    return@requireMember
-                }
-                val id = call.parameters["id"].orEmpty().trim()
-                val raw = call.receiveBoundedText(16 * 1024) ?: run {
-                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
-                    return@requireMember
-                }
-                val req = runCatching { CoreJson.decodeFromString<RuntimeWakeTaskReq>(raw) }.getOrNull() ?: run {
-                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_json"}""")
-                    return@requireMember
-                }
-                try {
-                    val trigger = store.saveRuntimeWakeTask(id, req.fireUrl, req.token)
-                    val out = buildJsonObject {
-                        put("ok", true)
-                        put("runtime", id)
-                        put("wake_ready", true)
-                        if (trigger.isNotBlank()) put("wake_trigger", trigger)
-                    }
-                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
-                } catch (e: IllegalArgumentException) {
-                    call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(buildJsonObject { put("error", e.message ?: "invalid") }))
-                } catch (e: Throwable) {
-                    call.respondJson(HttpStatusCode.BadGateway, CoreJson.encodeToString(buildJsonObject { put("error", e.message ?: "failed") }))
                 }
             }
         }
@@ -555,11 +512,6 @@ class CompanionRoutes(
             "update",
         )
 
-        /**
-         * Strengthened Claude routine relay header (parity with Go commit e6de564):
-         * overrides outdated saved trigger prompts so turn-2 payload relays cleanly
-         * to the real coordinator without routine spam.
-         */
         fun parseRuntimesYaml(raw: String): List<RuntimeInfo> {
             val out = mutableListOf<RuntimeInfo>()
             var curId = ""

@@ -23,7 +23,6 @@ private const val LIST = "array"
 
 /** What each tool accepts, for robots: a tool that does not say so makes them guess. */
 private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
-    "wake_relay" to listOf(must("wake_id", "The wake that was passed on."), may("session", "Where it was passed on to.")),
     "wake_error" to listOf(must("error", "What went wrong."), may("wake_id", "The wake it is about.")),
     "agent_status" to listOf(
         may("status", "Your new status. Only a label: to stop wakes, call pause. Leave status, task and note out to only read statuses."),

@@ -745,12 +745,6 @@ class McpHandler(
         // --- Misc / Wake ---
         "tag_schema" -> """{"states":["inbox","backlog","ready","in_progress","review","blocked","done","dropped","wontfix"],"kinds":["task","bug","feature","spec","project","epic","chore","spike","decision"]}"""
 
-        "wake_relay" -> {
-            val wakeId = strArg(args, "wake_id")
-            val wake = coordinators.findDelivery(wakeId)?.takeIf { it.coordinator == coordinatorId && !isHidden(coordinatorId, it) }
-            if (wake == null) "that wake id is not one of $coordinatorId's wakes" else WakeText.claudeLine(wakeId, visibleMessages(coordinatorId, wake), publicOrigin, ClaudeWakeSetup.lineStart(coordinators.get(coordinatorId)))
-        }
-
         "wake_error" -> handleWakeError(coordinatorId, args)
 
         else -> "unknown tool: $name"
@@ -2398,7 +2392,7 @@ class McpHandler(
 
         /** What a connection shared by several coordinators cannot do without saying which one it is. */
         private val TOOLS_NEEDING_A_COORDINATOR =
-            setOf("inbox_read", "chat_join", "chat_leave", "deregister", "wake_relay", "pause", "unpause")
+            setOf("inbox_read", "chat_join", "chat_leave", "deregister", "pause", "unpause")
         private val AGENT_STATUS_UPDATE_ARGS = listOf("status", "state", "task", "item", "note")
 
         /** What a tool is for, where its name does not say enough. */
@@ -2583,13 +2577,13 @@ class McpHandler(
 
         val AI_MANAGEMENT_TOOL_NAMES: Set<String> = setOf(
             "register", "deregister", "lawbook_read", "lawbook_set", "inbox_read",
-            "wake_relay", "wake_error", "agent_status", "pause", "unpause",
+            "wake_error", "agent_status", "pause", "unpause",
         )
 
         val ALL_TOOL_NAMES: List<String> = listOf(
             // Identity, lawbook, wakes, agent status
             "whoami", "register", "deregister", "lawbook_read", "lawbook_set", "inbox_read",
-            "wake_relay", "wake_error", "agent_status", "pause", "unpause",
+            "wake_error", "agent_status", "pause", "unpause",
             // Projects, directory, schema
             "project_list", "project_set_icon", "people_list", "tag_schema",
             // Chat & announcements

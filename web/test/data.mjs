@@ -197,7 +197,7 @@ const ANSWERS = [
   [/^members\/([^/]+)$/, (id) => ({ id, name: "Corin", google: "corin@example.com", github_id: "" })],
   ["coordinators", () => ({ coordinators })],
   ["runtimes", () => ({ runtimes: [
-    { id: "claude-1", kind: "claude", label: "Claude (cloud)", coordinators: ["cad-coord"], last_seen: ago(1), state: "connected", wake_ready: true },
+    { id: "claude-1", kind: "claude", label: "Claude (cloud)", coordinators: ["cad-coord"], last_seen: ago(1), state: "connected" },
     { id: "codex-1", kind: "codex", label: "Codex", device: "EXAMPLE-PC", coordinators: ["ide-coord"], last_seen: ago(3000), state: "offline" },
   ] })],
   ["devices", () => ({ devices: [{ id: "d1", name: "EXAMPLE-PC", online: true, last_seen: ago(1), companion_version: "1.0.0" }] })],

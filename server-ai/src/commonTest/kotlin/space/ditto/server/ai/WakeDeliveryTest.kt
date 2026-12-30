@@ -128,7 +128,6 @@ class WakeDeliveryTest {
         val wake = post("erin", "owner", "ship the \"plan\"\n\n- then tell me ![shot](/api/chat/images/1.png)")
         assertEquals(listOf("[dittoSPACE wake](https://dittospace.example.com/chat/alpha/${wake.seq}?wake_id=${wake.id}): erin @YOU in #alpha: \"ship the 'plan' - then tell me [image]\""), fired)
         assertEquals("sent", wake.state)
-        assertEquals(fired.single(), call("wake_relay", "wake_id" to wake.id))
     }
 
     @Test
@@ -185,9 +184,8 @@ class WakeDeliveryTest {
         assertTrue(fired.last().startsWith("[dittoSPACE wake](https://"), fired.last())
         val ready = repaired()
         assertTrue("Ready" in ready && "starts with `[wake](`" in ready, "an open session has older instructions: $ready")
-        val wake = post("erin", "owner", "two")
+        post("erin", "owner", "two")
         assertTrue(fired.last().startsWith("[wake](https://"), fired.last())
-        assertEquals(fired.last(), call("wake_relay", "wake_id" to wake.id))
     }
 
     /** Posts [text] in [channel]; returns what the robot's wake line says between its link and the excerpt. */
@@ -448,7 +446,6 @@ class WakeDeliveryTest {
 
     @Test
     fun withoutItsOwnWakeTaskTheWakeFails() = wakeTest(hasTask = false) {
-        tasks.saveRuntimeWakeTask("claude-2", "https://api.anthropic.com/v1/claude_code/routines/trig_relay/fire", "test-token")
         val wake = post("erin", "owner", "please look")
         assertEquals("failed", wake.state)
         assertEquals("no wake task: the coordinator has not set one up", wake.lastError)
