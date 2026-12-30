@@ -426,6 +426,10 @@ Each project has a wiki space, and `_shared` is for pages about everything.
 - **sha:** a page's sha is the git blob sha of its file, before and after the push, so an open editor stays valid over a push or restart.
 - **Limit:** 64 KB of text per page.
 - **Links:** `[[page]]` and item ids such as `CAD-142` become links; the pages and items that link to a page are listed under it.
+- **Order:** `wiki/<project>/_order.yaml` lists, for each parent (`/` is the top), the names of its pages in the order that people gave them. Pages that are not listed come after those, by name. People order pages by dragging them in the page list, with Alt and the arrow keys, or in a page's menu.
+- **Moving:** the pages under a page move with it. The old address keeps a file with only `moved_to`, which leads readers and links to the new one, and which no list, search or count shows. A page that stops being public leaves nothing behind. The website asks before a page becomes public.
+- **History:** the git commits of a page's file, also those from before a move, with who made them and what changed in the text, title, type, status and tags. The commit names the member in `Wiki-Author` and the address before a move in `Wiki-Moved-From`. A local vault has no git, so it keeps the last 50 versions of each page in `.dittospace-local/wiki-history`. Who can only read public pages sees only the versions from while the page was public.
+- **Restoring:** an older version is saved as a new one, so nothing is lost. A deleted page can be restored at its address.
 
 ### 2.11 Chat (persistent, modelled on Slack)
 

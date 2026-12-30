@@ -44,6 +44,21 @@ private data class MoveWikiPageReq(
     val path: String = "",
     @SerialName("new_path") val newPath: String = "",
     @SerialName("base_sha") val baseSha: String? = null,
+    /** The names in the page's new place, in the wanted order. */
+    val order: List<String>? = null,
+)
+
+@Serializable
+private data class OrderWikiPagesReq(
+    val parent: String = "",
+    val names: List<String> = emptyList(),
+)
+
+@Serializable
+private data class RestoreWikiPageReq(
+    val path: String = "",
+    val commit: String = "",
+    @SerialName("base_sha") val baseSha: String? = null,
 )
 
 @Serializable
@@ -274,7 +289,7 @@ class WikiRoutes(
                     val canPrivate = requireWikiRead(p, space)
                     val prefix = call.request.queryParameters["prefix"].orEmpty()
                     val pages = service.tree(space, prefix).filter { canPrivate || isPublicPath(it.path) }
-                    val entries = buildTreeEntries(space, pages)
+                    val entries = buildTreeEntries(space, pages, service.order(space))
                     call.respondJson(HttpStatusCode.OK, """{"pages":${CoreJson.encodeToString(entries)}}""")
                 }
             }
@@ -419,8 +434,37 @@ class WikiRoutes(
                     requireSpaceAccess(p, space)
                     accessControl.require(p.member.id, p.member.role, Permission.WIKI_MOVE, project = projectScope(space))
                     val req = decode<MoveWikiPageReq>(call)
-                    val moved = service.movePage(space, req.path, req.newPath, p.member.id, req.baseSha)
+                    val moved = service.movePage(space, req.path, req.newPath, p.member.id, req.baseSha, req.order)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(moved))
+                }
+            }
+        }
+
+        routing.put("/api/wiki/{space}/order") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    val space = call.parameters["space"].orEmpty()
+                    requireSpaceAccess(p, space)
+                    accessControl.require(p.member.id, p.member.role, Permission.WIKI_MOVE, project = projectScope(space))
+                    val req = decode<OrderWikiPagesReq>(call)
+                    service.setOrder(space, req.parent, req.names, p.member.id)
+                    call.respondJson(HttpStatusCode.OK, """{"ok":true}""")
+                }
+            }
+        }
+
+        routing.post("/api/wiki/{space}/restore") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    val space = call.parameters["space"].orEmpty()
+                    requireSpaceAccess(p, space)
+                    val canPrivate = requireWikiRead(p, space)
+                    accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
+                    val req = decode<RestoreWikiPageReq>(call)
+                    val revision = service.history(space, req.path, onlyPublic = !canPrivate).firstOrNull { it.id == req.commit }
+                        ?: throw WikiException("not_found", "the page has no version ${req.commit}")
+                    val page = service.restorePage(space, req.path, revision, p.member.id, req.baseSha)
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(page))
                 }
             }
         }
@@ -431,20 +475,8 @@ class WikiRoutes(
             if (!canPrivate && !isPublicPath(rawPath)) {
                 throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
             }
-            val page = runCatching { service.getPage(space, rawPath) }.getOrNull()
-            val commits = buildJsonArray {
-                if (page != null) {
-                    add(
-                        buildJsonObject {
-                            put("sha", page.sha)
-                            put("author", page.updatedBy)
-                            put("date", page.updatedAt)
-                            put("message", "wiki: ${page.title}")
-                        },
-                    )
-                }
-            }
-            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("commits", commits) }))
+            val out = buildJsonObject { put("commits", historyJson(service.history(space, rawPath, onlyPublic = !canPrivate))) }
+            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
         }
 
         routing.get("/api/wiki/{space}/history") {
@@ -469,18 +501,30 @@ class WikiRoutes(
             if (!canPrivate && !isPublicPath(rawPath)) {
                 throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
             }
-            val page = service.getPage(space, rawPath)
-            val diff = buildJsonArray {
-                for (line in page.bodyMd.lines()) {
-                    add(
-                        buildJsonObject {
-                            put("op", "+")
-                            put("text", line)
-                        },
-                    )
-                }
+            val history = service.history(space, rawPath, onlyPublic = !canPrivate)
+            val commit = call.request.queryParameters["commit"].orEmpty()
+            val index = history.indexOfFirst { it.id == commit }
+            if (index < 0) throw WikiException("not_found", "the page has no version $commit")
+            val page = service.pageAt(space, rawPath, history[index])
+            val before = history.getOrNull(index + 1)?.let { service.pageAt(space, rawPath, it) }
+            val out = buildJsonObject {
+                put("diff", buildJsonArray {
+                    for (line in diffLines(before?.bodyMd.orEmpty(), page?.bodyMd.orEmpty())) {
+                        add(
+                            buildJsonObject {
+                                put("op", line.op.toString())
+                                put("text", line.text)
+                            },
+                        )
+                    }
+                })
+                put("details", detailChanges(before, page))
+                // Nothing to go back to: the page was deleted then.
+                put("exists", page != null && page.movedTo.isEmpty())
+                put("title", page?.title.orEmpty())
+                put("body_md", page?.bodyMd.orEmpty())
             }
-            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("diff", diff) }))
+            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
         }
 
         routing.get("/api/wiki/{space}/version") {
@@ -497,6 +541,23 @@ class WikiRoutes(
                     handleVersion(call, p, space, path)
                 }
             }
+        }
+    }
+
+    /** What a version changed besides the text. Versions from before details were kept say nothing about them. */
+    private fun detailChanges(before: WikiPage?, after: WikiPage?) = buildJsonArray {
+        if (before == null || after == null || before.authors.isEmpty() || after.authors.isEmpty()) return@buildJsonArray
+        val fields = listOf<Pair<String, (WikiPage) -> String>>(
+            "title" to { it.title }, "path" to { it.path }, "kind" to { it.kind }, "status" to { it.status },
+            "tags" to { it.tags.joinToString(" ") },
+        )
+        for ((name, read) in fields) {
+            if (read(before) == read(after)) continue
+            add(buildJsonObject {
+                put("field", name)
+                put("from", read(before))
+                put("to", read(after))
+            })
         }
     }
 
@@ -519,7 +580,7 @@ class WikiRoutes(
         snippet = snippet,
     )
 
-    private fun buildTreeEntries(space: String, pages: List<WikiPage>): List<WikiEntryView> {
+    private fun buildTreeEntries(space: String, pages: List<WikiPage>, order: WikiOrder): List<WikiEntryView> {
         val byPath = linkedMapOf<String, WikiPage>()
         for (p in pages) {
             if (p.path.isNotBlank() && p.path != "home" && p.path != "_home") {
@@ -546,7 +607,7 @@ class WikiRoutes(
             }
         }
 
-        val allPaths = (byPath.keys + implicitFolders).sorted()
+        val allPaths = orderedPaths(byPath.keys + implicitFolders, order)
         return allPaths.map { path ->
             val p = byPath[path]
             val count = childCounts[path] ?: 0
@@ -578,7 +639,7 @@ class WikiRoutes(
         val isHome = page.path == "home" || page.path == "_home" || page.path.isBlank()
         val displayPath = if (isHome) "" else page.path
 
-        val directChildren = buildTreeEntries(page.space, allInSpace).filter { entry ->
+        val directChildren = buildTreeEntries(page.space, allInSpace, service.order(page.space)).filter { entry ->
             if (displayPath.isEmpty()) '/' !in entry.path
             else entry.path.startsWith("$displayPath/") && '/' !in entry.path.removePrefix("$displayPath/")
         }
@@ -601,14 +662,17 @@ class WikiRoutes(
             }
         }
 
-        val targetFull = "${page.space}/$displayPath"
+        // Links to an address the page moved away from still lead to it.
+        val movedHere = service.redirects(page.space).filterValues { it == page.path }.keys
+        val targets = movedHere + displayPath
+        val fullTargets = targets.mapTo(mutableSetOf()) { "${page.space}/$it" }
         val backlinks = buildJsonArray {
             for (other in allPages) {
                 if (other.space == page.space && other.path == page.path) continue
                 val links = extractWikiLinks(other.bodyMd)
                 val matches = links.any { raw ->
                     val target = raw.substringBefore('|').trim().trim('/')
-                    target == targetFull || (other.space == page.space && target == displayPath)
+                    target in fullTargets || (other.space == page.space && target in targets)
                 }
                 if (matches) {
                     add(
@@ -630,8 +694,8 @@ class WikiRoutes(
                 if (!canViewProject(item.project) || !canReadBacklog(item.project)) continue
                 val linked = item.links.any { l ->
                     l.type == "wiki" && (
-                        l.id.trim('/') == targetFull ||
-                            (item.project == page.space && l.id.trim('/') == displayPath)
+                        l.id.trim('/') in fullTargets ||
+                            (item.project == page.space && l.id.trim('/') in targets)
                         )
                 }
                 if (linked) {
@@ -718,6 +782,32 @@ class WikiRoutes(
     }
 
     companion object {
+        fun historyJson(revisions: List<WikiRevision>) = buildJsonArray {
+            for (r in revisions) {
+                add(
+                    buildJsonObject {
+                        put("sha", r.id)
+                        put("author", r.by)
+                        put("date", r.at)
+                        put("message", describe(r))
+                        put("path", if (WikiFile.isHome(r.path)) "" else r.path)
+                        // The page is not there after a deletion, and only an address after a move away.
+                        put("exists", r.action != WikiChange.DELETE && r.action != WikiChange.REDIRECT)
+                    },
+                )
+            }
+        }
+
+        private fun describe(r: WikiRevision): String = when (r.action) {
+            WikiChange.CREATE -> "Created"
+            WikiChange.DELETE -> "Deleted"
+            WikiChange.RESTORE -> "Restored an older version"
+            WikiChange.REDIRECT -> "Moved away"
+            WikiChange.MOVE -> if (r.movedFrom.isEmpty()) "Moved" else "Moved from ${r.movedFrom}"
+            WikiChange.UPDATE -> "Edited"
+            else -> r.note.ifBlank { "Edited" }
+        }
+
         private const val SHARED_SPACE = "_shared"
         private val WIKI_LINK_RE = Regex("\\[\\[([^\\[\\]\\n]+)]]")
         private val MD_LINK_RE = Regex("\\[([^\\[\\]\\n]+)]\\(([^)\\s]+)\\)")

@@ -187,8 +187,9 @@ fun carryRows(list: HTMLElement, landing: Landing, card: Boolean): () -> Unit {
     val click = { ev: Event -> if (swallowClick) { swallowClick = false; ev.preventDefault(); ev.stopPropagation() } }
     // A long press lifts the row, so the menu waits until the row is let go in its place.
     val context = { ev: Event -> if (ghost != null) { ev.preventDefault(); ev.stopPropagation() } }
-    // The browser would drag a link or a picture in the row by itself, and take the pointer away.
-    val native = { ev: Event -> if ((ev.target as? Element)?.closest("[data-drag]") != null) ev.preventDefault() }
+    // The browser would drag a link or a picture in the row by itself, and take the pointer away. The lifted row has left
+    // its place by then, so what the browser wants to drag can also be the row that moved up, one that can't be dragged.
+    val native = { ev: Event -> if (ghost != null || (ev.target as? Element)?.closest("[data-drag]") != null) ev.preventDefault() }
 
     val active = js("({passive:false})")
     list.addEventListener("pointerdown", down)

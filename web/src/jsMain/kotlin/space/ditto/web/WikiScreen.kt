@@ -4,9 +4,11 @@ import space.ditto.web.ui.tipAttrs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.browser.window
 import kotlinx.coroutines.delay
@@ -28,18 +30,22 @@ import space.ditto.web.ui.rowMenu
 import space.ditto.web.ui.Md
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
+import space.ditto.web.ui.TREE_EDGE
+import space.ditto.web.ui.TREE_INDENT
+import space.ditto.web.ui.TreeDrop
+import space.ditto.web.ui.treeByDragging
 
 /*
  * The global wiki: /wiki lists every space (one per project, made automatically, plus Shared);
  * /wiki/{space}/{a}/{b} is page a/b, a child of page a (Confluence-style directory paths). Pages are markdown files in
- * the data repo (wiki/{space}/…), rendered and sanitised on the server (backend/internal/wiki). Everything here comes
+ * the data repo (wiki/{space}/…), rendered and sanitised on the server. Everything here comes
  * from /api/wiki; an empty space shows an honest empty state, never sample pages.
  */
 
 private const val SHARED = "_shared"
 
 data class WSpace(val id: String, val name: String, val icon: String, val iconImage: String, val shared: Boolean, val pages: Int)
-data class WEntry(val path: String, val title: String, val kind: String, val folder: Boolean, val children: Int, val updated: String)
+data class WEntry(val path: String, val title: String, val kind: String, val folder: Boolean, val children: Int, val updated: String, val sha: String = "")
 data class WCrumb(val space: String, val path: String, val title: String)
 data class WItemRef(val project: String, val id: String, val title: String, val state: String)
 data class WPage(
@@ -68,7 +74,7 @@ private fun parseSpace(s: dynamic): WSpace {
 
 private fun parseEntry(e: dynamic) = WEntry(
     e.path as String, (e.title as String?) ?: (e.path as String), (e.kind as String?) ?: "", e.folder == true,
-    (e.children as Number?)?.toInt() ?: 0, (e.updated as String?) ?: "",
+    (e.children as Number?)?.toInt() ?: 0, (e.updated as String?) ?: "", (e.sha as String?) ?: "",
 )
 
 private fun parseCrumb(c: dynamic) = WCrumb(c.space as String, c.path as String, (c.title as String?) ?: (c.path as String))
@@ -134,6 +140,9 @@ fun wikiSlug(title: String): String {
 
 private val KIND_LABEL = linkedMapOf("" to "Page", "design" to "Design", "decision" to "Decision", "process" to "Process", "note" to "Note")
 private val KIND_ICON_W = mapOf("" to "article", "design" to "architecture", "decision" to "gavel", "process" to "account_tree", "note" to "sticky_note_2")
+
+/** What a version can change besides the text. */
+private val DETAIL_LABEL = mapOf("title" to "Title", "path" to "Address", "kind" to "Type", "status" to "Status", "tags" to "Tags")
 
 /** UI state of the wiki that outlives one composition (editor open, draft title from "New page"). */
 object WikiUi {
@@ -345,22 +354,70 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, canW
         if (current.isNotEmpty()) anc += current
         open = open + anc
     }
-    if (entries.isEmpty()) { E("div", "small mut", "padding:8px 12px") { T("No pages yet.") }; return }
+    /** The pages as they were just placed, until the server's list with them arrives. */
+    var placed by remember(entries) { mutableStateOf<List<WEntry>?>(null) }
+    val shown = placed ?: entries
+    /** The page that was just moved with keys. Its row loses the focus when it changes place. */
+    var moved by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(moved, placed) {
+        val row = moved?.takeIf { placed != null } ?: return@LaunchedEffect
+        val links = kotlinx.browser.document.querySelectorAll(".wtree [data-wpath]")
+        (0 until links.length).map { links.item(it) as HTMLElement }.firstOrNull { it.getAttribute("data-wpath") == row }?.focus()
+        moved = null
+    }
+    if (shown.isEmpty()) { E("div", "small mut", "padding:8px 12px") { T("No pages yet.") }; return }
     fun visible(e: WEntry): Boolean {
         var p = e.path
         while (p.contains('/')) { p = p.substringBeforeLast('/'); if (p !in open) return false }
         return true
     }
-    fun openRename(entry: WEntry) {
-        scope.launch {
-            try {
-                val p = parsePage(api("GET", "/api/wiki/$space/pages/${entry.path}"))
-                movePage(p)
-            } catch (err: Throwable) {
-                Ui.toast(err.message ?: "Could not open rename dialog")
+    fun openRename(entry: WEntry) = movePage(space, entry.path, entry.title, entry.sha)
+
+    /** Puts a page in its new place, and the pages under it with it. */
+    fun place(drop: TreeDrop) {
+        val name = drop.moved.substringAfterLast('/')
+        val oldParent = drop.moved.substringBeforeLast('/', "")
+        val siblings = shown.map { it.path }.filter { it != drop.moved && it.substringBeforeLast('/', "") == drop.parent }
+        val at = when (drop.after) { null -> siblings.size; "" -> 0; else -> siblings.indexOf(drop.after) + 1 }
+        val names = siblings.map { it.substringAfterLast('/') }.toMutableList().apply { add(at.coerceIn(0, size), name) }
+        val to = if (drop.parent.isEmpty()) name else "${drop.parent}/$name"
+        if (to == drop.moved) {
+            if (names == shown.map { it.path }.filter { it.substringBeforeLast('/', "") == drop.parent }.map { it.substringAfterLast('/') }) return
+        } else if (shown.any { it.path == to }) {
+            Ui.toast("There is already a page called $name there")
+            return
+        }
+        fun send() {
+            placed = placeEntries(shown, drop, to)
+            open = open + drop.parent
+            scope.launch {
+                try {
+                    if (to == drop.moved) api("PUT", "/api/wiki/$space/order", json("parent" to drop.parent, "names" to names.toTypedArray()))
+                    else {
+                        api("POST", "/api/wiki/$space/move", json("path" to drop.moved, "new_path" to to, "order" to names.toTypedArray()))
+                        val parentTitle = shown.firstOrNull { it.path == drop.parent }?.title
+                        Ui.toast(if (parentTitle == null) "Moved to the top level" else "Moved under $parentTitle")
+                        if (current == drop.moved || current.startsWith("${drop.moved}/")) Ui.navigate(wikiUrl(space, to + current.removePrefix(drop.moved)))
+                    }
+                } catch (e: Throwable) {
+                    placed = null
+                    Ui.toast(e.message ?: "Could not move the page")
+                }
+                WikiUi.reload++
             }
         }
+        if (isPublicPath(to) && !isPublicPath(oldParent)) confirmPublic(shown.firstOrNull { it.path == drop.moved }?.title ?: name) { send() } else send()
     }
+
+    /** Swaps a page with the one above or below it on its level. */
+    fun step(entry: WEntry, down: Boolean) {
+        val parent = entry.path.substringBeforeLast('/', "")
+        val siblings = shown.map { it.path }.filter { it.substringBeforeLast('/', "") == parent }
+        val i = siblings.indexOf(entry.path)
+        if (down) siblings.getOrNull(i + 1)?.let { place(TreeDrop(entry.path, parent, it)) }
+        else if (i > 0) place(TreeDrop(entry.path, parent, siblings.getOrNull(i - 2).orEmpty()))
+    }
+    val drop by rememberUpdatedState(::place)
     fun openDelete(entry: WEntry) {
         scope.launch {
             try {
@@ -371,11 +428,15 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, canW
             }
         }
     }
-    val visEntries = entries.filter(::visible)
+    val visEntries = shown.filter(::visible)
     org.jetbrains.compose.web.dom.Nav({
         classes("wtree")
         attr("aria-label", "Pages")
         attr("role", "tree")
+        ref { el ->
+            val end = treeByDragging(el) { drop(it) }
+            onDispose { end() }
+        }
         onKeyDown { e ->
             val nav = e.currentTarget as? HTMLElement ?: return@onKeyDown
             val links = nav.querySelectorAll("a[data-wpath]")
@@ -387,11 +448,13 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, canW
             when (e.key) {
                 "ArrowDown" -> {
                     e.preventDefault(); e.stopPropagation()
+                    if (e.altKey) { if (entry != null && canMove) { step(entry, down = true); if (placed != null) moved = entry.path }; return@onKeyDown }
                     val next = if (idx < 0) 0 else (idx + 1).coerceAtMost(list.lastIndex)
                     list[next].focus()
                 }
                 "ArrowUp" -> {
                     e.preventDefault(); e.stopPropagation()
+                    if (e.altKey) { if (entry != null && canMove) { step(entry, down = false); if (placed != null) moved = entry.path }; return@onKeyDown }
                     val prev = if (idx < 0) list.lastIndex else (idx - 1).coerceAtLeast(0)
                     list[prev].focus()
                 }
@@ -410,14 +473,14 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, canW
                         if (parentIdx >= 0) list[parentIdx].focus()
                     }
                 }
-                "F2" -> if (entry != null && canMove && !entry.folder) {
+                "F2" -> if (entry != null && canMove) {
                     e.preventDefault(); e.stopPropagation()
                     openRename(entry)
                 }
             }
         }
     }) {
-        visEntries.forEach { e ->
+        visEntries.forEach { e -> key(e.path) {
             val depth = e.path.count { it == '/' }
             val isOpen = e.path in open
             Div({
@@ -426,12 +489,19 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, canW
                 if (e.folder) classes("folder")
                 attr("role", "treeitem")
                 if (e.children > 0) attr("aria-expanded", isOpen.toString())
-                style { property("padding-left", "${8 + depth * 16}px") }
+                style { property("padding-left", "${TREE_EDGE + depth * TREE_INDENT}px") }
+                // The public pages stay at the address that makes them public.
+                if (canMove) attr(if (e.path == "public") "data-drop" else "data-drag", e.path)
                 rowMenu {
                     buildList {
                         add(MenuItem("open_in_new", "Open") { onPick(); Ui.navigate(wikiUrl(space, e.path)) })
                         if (canWrite) add(MenuItem("add", "New child page") { newPage(space, e.path, entries) })
-                        if (canMove && !e.folder) add(MenuItem("drive_file_move", "Rename / Move", keys = listOf("F2")) { openRename(e) })
+                        if (canMove) {
+                            add(MenuItem("drive_file_move", "Rename / Move", keys = listOf("F2")) { openRename(e) })
+                            val siblings = shown.filter { it.path.substringBeforeLast('/', "") == e.path.substringBeforeLast('/', "") }
+                            if (siblings.first().path != e.path) add(MenuItem("keyboard_arrow_up", "Move up", keys = listOf("Alt", "↑")) { step(e, down = false) })
+                            if (siblings.last().path != e.path) add(MenuItem("keyboard_arrow_down", "Move down", keys = listOf("Alt", "↓")) { step(e, down = true) })
+                        }
                         if (canDelete && !e.folder) add(MenuItem("delete", "Delete", danger = true, dividerBefore = true) { openDelete(e) })
                     }
                 }
@@ -444,8 +514,27 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, canW
                 Icon(if (e.children > 0) "folder" else "description", "s")
                 E("a", "grow ell", href = wikiUrl(space, e.path), attrs = mapOf("data-wpath" to e.path), onClick = onPick) { T(e.title) }
             }
-        }
+        } }
     }
+}
+
+private fun isPublicPath(path: String) = path == "public" || path.startsWith("public/")
+
+/** Visitors can read what is under `public`, so a page never goes there by a slip of the hand. */
+private fun confirmPublic(title: String, onYes: suspend () -> Unit) {
+    Dlg.confirm("Make $title public?", "Everyone who can open this site can read the pages under public.", "Make public") { onYes() }
+}
+
+/** [entries] with a page and those under it in their new place, at [to]. */
+private fun placeEntries(entries: List<WEntry>, drop: TreeDrop, to: String): List<WEntry> {
+    fun under(path: String, parent: String) = path == parent || path.startsWith("$parent/")
+    val (moving, rest) = entries.partition { under(it.path, drop.moved) }
+    val at = when (val after = drop.after ?: drop.parent) {
+        "" -> if (drop.after == null) rest.size else rest.indexOfFirst { it.path == drop.parent } + 1
+        else -> rest.indexOfLast { under(it.path, after) } + 1
+    }
+    val all = rest.take(at) + moving.map { it.copy(path = to + it.path.removePrefix(drop.moved)) } + rest.drop(at)
+    return all.map { e -> e.copy(children = all.count { it.path.substringBeforeLast('/', "") == e.path }) }.filter { !it.folder || it.children > 0 }
 }
 
 private fun newPage(space: String, current: String, tree: List<WEntry>) {
@@ -469,10 +558,20 @@ private fun newPage(space: String, current: String, tree: List<WEntry>) {
 
 @Composable
 private fun MissingPage(space: String, path: String, canWrite: Boolean) {
+    val people = LocalPeople.current
+    val history = useApi("/api/wiki/$space/history/$path", WikiUi.reload) { (it.commits as Array<dynamic>).toList() }
+    val versions = (history as? Load.Ready)?.value.orEmpty()
+    val last = versions.firstOrNull { it.exists == true }
+    val scope = rememberCoroutineScope()
     E("div", "card empty") {
-        E("span", "kind spec big-kind") { Icon("note_add", "l") }
-        E("p", "mut") { T(if (path.isEmpty()) "This space has no home page yet." else "There's no page at $path yet.") }
-        if (canWrite) E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (path.isEmpty()) "Write the home page" else "Create this page") }
+        E("span", "kind spec big-kind") { Icon(if (last != null) "delete" else "note_add", "l") }
+        if (last != null) {
+            val who = (versions.first().author as String?).orEmpty()
+            val by = if (who.isEmpty()) "" else " by ${people[who]?.name ?: who}"
+            E("p", "mut") { T("This page was deleted$by, ${ago(wikiIso((versions.first().date as String?) ?: ""))}.") }
+            if (canWrite) E("button", "btn", onClick = { scope.launch { restorePage(space, path, last.sha as String, "") } }) { Icon("undo"); T("Restore the page") }
+        } else E("p", "mut") { T(if (path.isEmpty()) "This space has no home page yet." else "There's no page at $path yet.") }
+        if (canWrite && last == null) E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (path.isEmpty()) "Write the home page" else "Create this page") }
     }
 }
 
@@ -506,7 +605,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean, canMove: Bool
                                 window.navigator.clipboard.writeText(window.location.origin + wikiUrl(p.space, p.path)); Ui.toast("Link copied")
                             })
                             if (canWrite) add(MenuItem("add", "New child page") { newPage(p.space, p.path, emptyList()) })
-                            if (canMove && p.path.isNotEmpty()) add(MenuItem("drive_file_move", "Move") { movePage(p) })
+                            if (canMove && p.path.isNotEmpty()) add(MenuItem("drive_file_move", "Move") { movePage(p.space, p.path, p.title, p.sha) })
                             add(MenuItem("open_in_new", "View the file in git") { openRaw(p) })
                             if (canDelete) add(MenuItem("delete", "Delete", danger = true) { deletePage(p) })
                         })
@@ -545,7 +644,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean, canMove: Bool
                 LinkedFromList(allLinks)
             }
         }
-        if (WikiUi.history) WikiHistory(p)
+        if (WikiUi.history) WikiHistory(p, canWrite)
         else if (toc.size >= 2) E("nav", "wtoc hide-c", attrs = mapOf("aria-label" to "On this page")) {
             E("div", "lab") { T("On this page") }
             toc.forEach { h -> E("a", "wtoc-l${h.level}", href = "#${h.id}", onClick = {
@@ -618,19 +717,23 @@ private fun openRaw(p: WPage) {
         "Close", okIcon = null) { }
 }
 
-private fun movePage(p: WPage) {
-    Dlg.form("Move ${p.title}", listOf(
-        Dlg.Field("to", "New path", value = p.path, mono = true, hint = "Child pages move with it. The old address keeps working (it redirects)."),
+private fun movePage(space: String, path: String, title: String, sha: String) {
+    Dlg.form("Move $title", listOf(
+        Dlg.Field("to", "New path", value = path, mono = true, hint = "Child pages move with it. The old address keeps working (it redirects)."),
     ), "Move") { v ->
-        val d = api("POST", "/api/wiki/${p.space}/move", json("path" to p.path, "new_path" to v["to"].orEmpty(), "base_sha" to p.sha))
-        WikiUi.reload++
-        Ui.navigate(wikiUrl(p.space, d.path as String))
-        Ui.toast("Moved")
+        val to = v["to"].orEmpty().trim()
+        val send: suspend () -> Unit = {
+            val d = api("POST", "/api/wiki/$space/move", json("path" to path, "new_path" to to, "base_sha" to sha))
+            WikiUi.reload++
+            Ui.navigate(wikiUrl(space, d.path as String))
+            Ui.toast("Moved")
+        }
+        if (isPublicPath(to) && !isPublicPath(path)) window.setTimeout({ confirmPublic(title, send) }, 0) else send()
     }
 }
 
 private fun deletePage(p: WPage) {
-    Dlg.confirm("Delete ${p.title}?", "The page is removed from the wiki. It stays in the data repo's git history.", "Delete") {
+    Dlg.confirm("Delete ${p.title}?", "The page is removed from the wiki. Its address offers to restore it.", "Delete") {
         api("DELETE", "/api/wiki/${p.space}/pages/${p.path}?base_sha=${p.sha}")
         WikiUi.reload++
         Ui.navigate(wikiUrl(p.space, p.path.substringBeforeLast('/', "")))
@@ -640,8 +743,17 @@ private fun deletePage(p: WPage) {
 
 // ---------------------------------------------------------------- history
 
+/** Makes an older version the newest one. Nothing is lost: the versions after it stay in the history. */
+private suspend fun restorePage(space: String, path: String, version: String, baseSha: String) {
+    try {
+        api("POST", "/api/wiki/$space/restore", json("path" to path, "commit" to version, "base_sha" to baseSha))
+        WikiUi.reload++
+        Ui.toast("Restored")
+    } catch (e: Throwable) { Ui.toast(e.message ?: "Could not restore the page") }
+}
+
 @Composable
-private fun WikiHistory(p: WPage) {
+private fun WikiHistory(p: WPage, canWrite: Boolean) {
     val people = LocalPeople.current
     val commits = useApi("/api/wiki/${p.space}/history/${p.path}", "${p.sha}") { (it.commits as Array<dynamic>).toList() }
     var open by remember(p.path) { mutableStateOf<String?>(null) }
@@ -653,31 +765,41 @@ private fun WikiHistory(p: WPage) {
         when (commits) {
             Load.Loading -> E("div", "small mut") { T("Loading…") }
             is Load.Failed -> E("div", "small", "color:var(--err)") { T(commits.message) }
-            is Load.Ready -> commits.value.forEach { c ->
+            is Load.Ready -> commits.value.forEachIndexed { i, c ->
                 val sha = c.sha as String
                 val who = (c.author as String?) ?: ""
                 E("button", "whc" + if (open == sha) " on" else "", onClick = { open = if (open == sha) null else sha }) {
                     E("span", "row", "gap:6px") {
-                        E("b", "grow ell") { T(people[who]?.name ?: who) }
+                        E("b", "grow ell") { T(if (who.isEmpty()) "Unknown" else people[who]?.name ?: who) }
                         E("span", "small faint") { T(ago((c.date as String?) ?: "")) }
                     }
-                    E("span", "small mut ell") { T(((c.message as String?) ?: "").removePrefix("wiki: ")) }
+                    E("span", "small mut ell") { T((c.message as String?) ?: "") }
                 }
-                if (open == sha) WikiDiff(p, sha)
+                if (open == sha) WikiDiff(p, sha, canRestore = canWrite && i > 0 && c.exists == true)
             }
         }
     }
 }
 
 @Composable
-private fun WikiDiff(p: WPage, commit: String) {
-    val d = useApi("/api/wiki/${p.space}/version/${p.path}?commit=$commit") { (it.diff as Array<dynamic>).toList() }
+private fun WikiDiff(p: WPage, commit: String, canRestore: Boolean) {
+    val scope = rememberCoroutineScope()
+    val d = useApi("/api/wiki/${p.space}/version/${p.path}?commit=$commit") { it }
     when (d) {
         Load.Loading -> E("div", "small mut") { T("Loading changes…") }
         is Load.Failed -> E("div", "small", "color:var(--err)") { T(d.message) }
-        is Load.Ready -> E("pre", "wdiff") {
+        is Load.Ready -> {
+        val lines = (d.value.diff as Array<dynamic>).toList()
+        val details = (d.value.details as? Array<dynamic>).orEmpty()
+        details.forEach { c ->
+            E("div", "small whd") {
+                E("span", "mut") { T(DETAIL_LABEL[c.field as String] ?: c.field as String) }
+                E("span") { T("${(c.from as String).ifEmpty { "none" }} → ${(c.to as String).ifEmpty { "none" }}") }
+            }
+        }
+        if (lines.none { it.op != "=" }) { if (details.isEmpty()) E("div", "small mut whd") { T("The text didn't change.") } }
+        else E("pre", "wdiff") {
             // Unchanged runs are folded to 2 lines of context around each change.
-            val lines = d.value
             val keep = BooleanArray(lines.size)
             lines.forEachIndexed { i, l -> if (l.op != "=") for (j in (i - 2)..(i + 2)) if (j in lines.indices) keep[j] = true }
             var skipped = false
@@ -685,8 +807,10 @@ private fun WikiDiff(p: WPage, commit: String) {
                 if (!keep[i]) { if (!skipped) { E("span", "wd-skip") { T("⋯\n") }; skipped = true }; return@forEachIndexed }
                 skipped = false
                 val op = l.op as String
-                E("span", when (op) { "+" -> "wd-add"; "-" -> "wd-del"; else -> "wd-eq" }) { T("$op ${l.text}\n") }
+                E("span", when (op) { "+" -> "wd-add"; "-" -> "wd-del"; else -> "wd-eq" }) { T("${if (op == "=") " " else op} ${l.text}\n") }
             }
+        }
+        if (canRestore) E("button", "btn tonal whr", onClick = { scope.launch { restorePage(p.space, p.path, commit, p.sha) } }) { Icon("undo"); T("Restore this version") }
         }
     }
 }

@@ -1286,15 +1286,23 @@ class McpHandler(
         val path = strArg(args, "path")
         val scope = space.takeUnless { it == "_shared" }
         val isPub = path.trim().trim('/').let { it == "public" || it.startsWith("public/") }
-        if (!accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)) {
+        val canPrivate = accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)
+        if (!canPrivate) {
             if (!isPub) refuse("forbidden: private wiki page requires WIKI_READ_PRIVATE")
             accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
         }
-        val page = svc.getPage(space, path)
-        val readsPrivate = accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)
-        val names = setOf(page.path, "$space/${page.path}", "$space:${page.path}")
+        val version = optStrArg(args, "version")?.trim().orEmpty()
+        if (version.isNotEmpty()) {
+            val revision = svc.history(space, path, onlyPublic = !canPrivate).firstOrNull { it.id == version } ?: refuse("the page has no version $version; wiki_history lists them")
+            val old = svc.pageAt(space, path, revision) ?: refuse("the page was deleted in version $version")
+            return CoreJson.encodeToString(old)
+        }
+        val page = svc.findPage(space, path)
+        // Links to an address the page moved away from still lead to it.
+        val addresses = svc.redirects(space).filterValues { it == page.path }.keys + page.path
+        val names = addresses.flatMapTo(mutableSetOf()) { listOf(it, "$space/$it", "$space:$it") }
         val backlinks = svc.tree(space)
-            .filter { it.path != page.path && (readsPrivate || it.path == "public" || it.path.startsWith("public/")) }
+            .filter { it.path != page.path && (canPrivate || it.path == "public" || it.path.startsWith("public/")) }
             .filter { other -> WikiRoutes.extractWikiLinks(other.bodyMd).any { it.substringBefore('|').trim().trim('/') in names } }
         val out = buildJsonObject {
             CoreJson.encodeToJsonElement(WikiPage.serializer(), page).jsonObject.forEach { (k, v) -> put(k, v) }
@@ -1311,6 +1319,7 @@ class McpHandler(
         accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
         val path = strArg(args, "path")
         val existing = runCatching { svc.getPage(space, path) }.getOrNull()
+        if (!existing?.movedTo.isNullOrEmpty()) refuse("this page moved to ${existing?.movedTo}; change it there")
         val bodyMd = optStrArg(args, "body_md") ?: existing?.bodyMd.orEmpty()
         val page = svc.putPage(
             space = space,
@@ -1372,22 +1381,18 @@ class McpHandler(
         val path = strArg(args, "path")
         val scope = space.takeUnless { it == "_shared" }
         val isPub = path.trim().trim('/').let { it == "public" || it.startsWith("public/") }
-        if (!accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)) {
+        val canPrivate = accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)
+        if (!canPrivate) {
             if (!isPub) refuse("forbidden: private wiki page requires WIKI_READ_PRIVATE")
             accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
         }
-        val page = svc.getPage(space, path)
+        val page = runCatching { svc.findPage(space, path) }.getOrNull()
+        val at = page?.path ?: path
+        val revisions = svc.history(space, at, onlyPublic = !canPrivate).ifEmpty { refuse("page $space/$path not found") }
         val out = buildJsonObject {
-            put("space", page.space)
-            put("path", page.path)
-            put("commits", buildJsonArray {
-                add(buildJsonObject {
-                    put("sha", page.sha)
-                    put("author", page.updatedBy)
-                    put("date", page.updatedAt)
-                    put("message", "wiki: ${page.title}")
-                })
-            })
+            put("space", space)
+            put("path", at)
+            put("commits", WikiRoutes.historyJson(revisions))
         }
         return CoreJson.encodeToString(out)
     }

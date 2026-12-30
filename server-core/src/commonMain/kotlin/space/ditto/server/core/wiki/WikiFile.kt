@@ -26,6 +26,11 @@ object WikiFile {
         else -> "$space/$path.md"
     }
 
+    fun orderPathOf(space: String): String = "$space/${WikiOrderFile.NAME}"
+
+    /** The space whose page order is in the file [rel] under the wiki's root, or null. */
+    fun orderAt(rel: String): String? = split(rel)?.takeIf { it.second == WikiOrderFile.NAME }?.first
+
     /** The space and path of the page in the file [rel] under the wiki's root, or null when it is not a page. */
     fun pageAt(rel: String): Pair<String, String>? {
         if (!rel.endsWith(".md", ignoreCase = true)) return null

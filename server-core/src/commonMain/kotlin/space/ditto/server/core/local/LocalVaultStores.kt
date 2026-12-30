@@ -46,7 +46,11 @@ import space.ditto.server.core.readFileBytes
 import space.ditto.server.core.reports.BugReportRoutes
 import space.ditto.server.core.wiki.WikiChange
 import space.ditto.server.core.wiki.WikiFile
+import space.ditto.server.core.wiki.WikiOrder
+import space.ditto.server.core.wiki.WikiOrderFile
 import space.ditto.server.core.wiki.WikiPage
+import space.ditto.server.core.wiki.WikiRevision
+import space.ditto.server.core.wiki.WikiRevisionLog
 import space.ditto.server.core.subscriptions.LocalVaultSubscriptionStore
 import space.ditto.server.core.subscriptions.SubscriptionService
 import space.ditto.server.core.wiki.WikiService
@@ -307,6 +311,13 @@ class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
     /** Where a page was read from, when that is not where it is written: older versions kept some elsewhere. */
     private val oldFiles = SharedMap<Pair<String, String>, String>()
 
+    private val orders = SharedMap<String, WikiOrder>()
+    private val historyRoot = "$vaultDir/.dittospace-local/wiki-history"
+    private val log = WikiRevisionLog(
+        read = { (space, path) -> readFileBytes("$historyRoot/${WikiFile.pathOf(space, path)}.json") },
+        write = { (space, path), content -> writeFileBytes("$historyRoot/${WikiFile.pathOf(space, path)}.json", content) },
+    )
+
     @Volatile
     private var loaded = false
 
@@ -316,7 +327,11 @@ class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
             if (loaded) return
             pages.clear()
             oldFiles.clear()
+            orders.clear()
             for (rel in listFilesRecursive(wikiRoot).map { it.replace('\\', '/') }) {
+                WikiFile.orderAt(rel)?.let { space ->
+                    readFileBytes("$wikiRoot/$rel")?.let { orders[space] = WikiOrderFile.parse(it.decodeToString()) }
+                }
                 val key = WikiFile.pageAt(rel) ?: continue
                 val current = rel == WikiFile.pathOf(key.first, key.second)
                 if (!current) oldFiles[key] = rel
@@ -350,8 +365,10 @@ class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
         mutex.withLock {
             val key = page.space to page.path
             val file = "$wikiRoot/${WikiFile.pathOf(page.space, page.path)}"
+            val before = pages[page.space to change.movedFrom.ifEmpty { page.path }]
             check(writeFileBytes(file, WikiFile.render(page).encodeToByteArray())) { "could not write $file" }
             pages[key] = page
+            log.add(key, before, page, change)
             oldFiles.remove(key)?.let { deleteFile("$wikiRoot/$it") }
         }
     }
@@ -360,12 +377,60 @@ class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
         ensureLoaded()
         return mutex.withLock {
             val key = space to path
-            val removed = pages.remove(key) != null
-            if (removed) {
+            val old = pages.remove(key)
+            if (old != null) {
+                log.add(key, old, null, change)
                 deleteFile("$wikiRoot/${WikiFile.pathOf(space, path)}")
                 oldFiles.remove(key)?.let { deleteFile("$wikiRoot/$it") }
             }
-            removed
+            old != null
+        }
+    }
+
+    override suspend fun history(space: String, path: String): List<WikiRevision> {
+        ensureLoaded()
+        return mutex.withLock { log.list(space to path, pages[space to path]) }
+    }
+
+    override suspend fun pageAt(space: String, path: String, revision: WikiRevision): WikiPage? {
+        ensureLoaded()
+        return mutex.withLock { log.page(space to path, revision, pages[space to path]) }
+    }
+
+    override suspend fun getOrder(space: String): WikiOrder {
+        ensureLoaded()
+        return orders[space].orEmpty()
+    }
+
+    override suspend fun saveOrder(space: String, order: WikiOrder, change: WikiChange) {
+        ensureLoaded()
+        mutex.withLock {
+            val file = "$wikiRoot/${WikiFile.orderPathOf(space)}"
+            check(writeFileBytes(file, WikiOrderFile.render(order).encodeToByteArray())) { "could not write $file" }
+            orders[space] = order
+        }
+    }
+
+    /** Puts [to] wherever a page or its history names the member [from]. */
+    suspend fun renameMember(from: String, to: String) {
+        ensureLoaded()
+        mutex.withLock {
+            for ((key, page) in pages.entries) {
+                val renamed = page.copy(
+                    authors = page.authors.renamed(from, to),
+                    updatedBy = if (page.updatedBy == from) to else page.updatedBy,
+                    bodyMd = ChatMentions.rename(page.bodyMd, from, to),
+                )
+                if (renamed == page) continue
+                val file = "$wikiRoot/${WikiFile.pathOf(key.first, key.second)}"
+                check(writeFileBytes(file, WikiFile.render(renamed).encodeToByteArray())) { "could not write $file" }
+                oldFiles.remove(key)?.let { deleteFile("$wikiRoot/$it") }
+                pages[key] = WikiFile.withSha(renamed)
+            }
+            for (rel in listFilesRecursive(historyRoot)) {
+                val content = readFileBytes("$historyRoot/$rel") ?: continue
+                log.renamed(content, from, to)?.let { writeFileBytes("$historyRoot/$rel", it) }
+            }
         }
     }
 }
@@ -672,6 +737,7 @@ fun createLocalVaultRuntime(
     }
     backlogService.addProjectListener { project -> chatService.syncProjectChannel(project.id) }
     val profileStore = LocalVaultProfileStore(cleanVault)
+    val wikiStore = LocalVaultWikiStore(cleanVault)
     lateinit var subscriptionService: SubscriptionService
     val owner = LocalOwner(
         cleanVault,
@@ -679,6 +745,7 @@ fun createLocalVaultRuntime(
         move = { from, to ->
             backlogStore.renameMember(from, to)
             chatStore.renameMember(from, to)
+            wikiStore.renameMember(from, to)
             subscriptionService.renameMember(from, to)
             profileStore.renameMember(from, to)
         },
@@ -699,7 +766,6 @@ fun createLocalVaultRuntime(
             }
         }
     }
-    val wikiStore = LocalVaultWikiStore(cleanVault)
     val imageStore = LocalVaultImageStore(cleanVault)
 
     val initialProjects = readFileBytes("$cleanVault/config/projects.yaml")

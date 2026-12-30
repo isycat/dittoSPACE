@@ -160,7 +160,7 @@ class WikiFilesTest {
             val restarted = WikiService(LocalVaultWikiStore(dir))
             assertEquals(home, restarted.getPage("web", ""))
             assertEquals(faq, restarted.getPage("web", "public/faq"))
-            assertEquals(listOf("wiki/public/web/faq.md", "wiki/public/web/guide.md", "wiki/web/_home.md"), listFilesRecursive(dir).map { it.replace('\\', '/') }.sorted())
+            assertEquals(listOf("wiki/public/web/faq.md", "wiki/public/web/guide.md", "wiki/web/_home.md"), listFilesRecursive("$dir/wiki").map { "wiki/" + it.replace('\\', '/') }.sorted())
         } finally {
             listFilesRecursive(dir).forEach { deleteFile("$dir/$it") }
         }

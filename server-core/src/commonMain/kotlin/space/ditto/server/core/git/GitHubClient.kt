@@ -42,6 +42,8 @@ data class GitHubTreeEntry(
     val sha: String,
 )
 
+data class GitHubCommit(val sha: String, val message: String, val author: String, val date: String)
+
 @Serializable
 private data class GitHubContentResponse(
     val path: String = "",
@@ -62,7 +64,7 @@ class GitHubClient(
     private val http: HttpClient,
     private val owner: String,
     private val repo: String,
-    private val branch: String = "main",
+    val branch: String = "main",
     private val tokenProvider: suspend () -> String,
     private val apiBase: String = "https://api.github.com",
 ) {
@@ -70,14 +72,15 @@ class GitHubClient(
         SecurityValidators.safeRelativePath(path)
             ?: throw IllegalArgumentException("unsafe github repo path")
 
-    suspend fun getFile(path: String): GitHubFile? {
+    /** The file at [path], in the newest commit or in [ref]. */
+    suspend fun getFile(path: String, ref: String = branch): GitHubFile? {
         val clean = requireSafeRepoPath(path)
         val tok = tokenProvider()
         val resp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/contents/$clean") {
             header(HttpHeaders.Authorization, "Bearer $tok")
             header(HttpHeaders.Accept, "application/vnd.github+json")
             header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
-            parameter("ref", branch)
+            parameter("ref", ref)
         }
         if (resp.status == HttpStatusCode.NotFound) return null
         if (resp.status != HttpStatusCode.OK) {
@@ -202,6 +205,34 @@ class GitHubClient(
             if (path.isBlank()) null
             else if (cleanPrefix.isEmpty() || path.startsWith(cleanPrefix)) GitHubTreeEntry(path, type, sha)
             else null
+        }
+    }
+
+    /** The newest [limit] (at most 100) commits that changed the file at [path], from the commit [from] back. */
+    suspend fun listCommits(path: String, from: String = branch, limit: Int = 100): List<GitHubCommit> {
+        val clean = requireSafeRepoPath(path)
+        val tok = tokenProvider()
+        val resp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/commits") {
+            header(HttpHeaders.Authorization, "Bearer $tok")
+            header(HttpHeaders.Accept, "application/vnd.github+json")
+            header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
+            parameter("sha", from)
+            parameter("path", clean)
+            parameter("per_page", limit.coerceIn(1, 100))
+        }
+        if (resp.status == HttpStatusCode.NotFound || resp.status == HttpStatusCode.Conflict) return emptyList()
+        if (resp.status != HttpStatusCode.OK) {
+            error("GitHub listCommits($clean) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
+        return CoreJson.parseToJsonElement(resp.bodyAsText()).jsonArray.map { el ->
+            val commit = el.jsonObject["commit"]?.jsonObject
+            val author = commit?.get("author") as? JsonObject
+            GitHubCommit(
+                sha = el.jsonObject["sha"]?.jsonPrimitive?.content.orEmpty(),
+                message = commit?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                author = author?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                date = author?.get("date")?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
         }
     }
 

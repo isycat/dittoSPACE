@@ -131,11 +131,10 @@ class BacklogWikiTest {
         assertEquals(HttpStatusCode.OK, move.status)
         assertTrue(move.bodyAsText().contains("arch/core-split"))
 
-        // Old path is now 404
-        assertEquals(
-            HttpStatusCode.NotFound,
-            client.get("/api/wiki/dittospace/pages/arch/split") { cookie("__session", "remy") }.status,
-        )
+        // The old path leads to the new one
+        val old = client.get("/api/wiki/dittospace/pages/arch/split") { cookie("__session", "remy") }
+        val front = CoreJson.parseToJsonElement(old.bodyAsText()).jsonObject["page"]!!.jsonObject["front"]!!.jsonObject
+        assertEquals("arch/core-split", front["moved_to"]!!.jsonPrimitive.content)
 
         // Delete moved page
         val del = client.delete("/api/wiki/dittospace/pages/arch/core-split") {

@@ -133,9 +133,9 @@ class FrontendParityTest {
         // 6. History & version
         val histResp = client.get("/api/wiki/dittospace/history/arch/design") { cookie("__session", "erin") }
         assertEquals(HttpStatusCode.OK, histResp.status)
-        assertEquals(1, CoreJson.parseToJsonElement(histResp.bodyAsText()).jsonObject["commits"]!!.jsonArray.size)
+        val commit = CoreJson.parseToJsonElement(histResp.bodyAsText()).jsonObject["commits"]!!.jsonArray.single().jsonObject["sha"]!!.jsonPrimitive.content
 
-        val verResp = client.get("/api/wiki/dittospace/version/arch/design?commit=1") { cookie("__session", "erin") }
+        val verResp = client.get("/api/wiki/dittospace/version/arch/design?commit=$commit") { cookie("__session", "erin") }
         assertEquals(HttpStatusCode.OK, verResp.status)
         assertTrue(CoreJson.parseToJsonElement(verResp.bodyAsText()).jsonObject["diff"]!!.jsonArray.isNotEmpty())
     }

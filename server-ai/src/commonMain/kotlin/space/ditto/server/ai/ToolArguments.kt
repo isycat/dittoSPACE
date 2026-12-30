@@ -130,7 +130,7 @@ private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
         BASE_SHA,
     ),
     "wiki_list" to listOf(SPACE, may("prefix", "Only paths that start with this."), may("kind", "Only this kind."), may("tag", "Only this tag.")),
-    "wiki_get" to listOf(SPACE, PATH),
+    "wiki_get" to listOf(SPACE, PATH, may("version", "An older version: a sha from wiki_history. To go back to it, save its text with wiki_set.")),
     "wiki_set" to listOf(
         SPACE,
         PATH,

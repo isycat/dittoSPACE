@@ -33,7 +33,10 @@ import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.wiki.WikiChange
 import space.ditto.server.core.wiki.WikiException
 import space.ditto.server.core.wiki.WikiFile
+import space.ditto.server.core.wiki.WikiOrder
+import space.ditto.server.core.wiki.WikiOrderFile
 import space.ditto.server.core.wiki.WikiPage
+import space.ditto.server.core.wiki.WikiRevision
 import space.ditto.server.core.wiki.WikiStore
 import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
@@ -121,6 +124,7 @@ class GitHubWikiStore(
     /** Pages that are in the repo but could not be read yet: they have a path and a sha, and no text. */
     private val stubPages = SharedSet<Pair<String, String>>()
     private val pusher = FilePusher(gh, git)
+    private val orders = SharedMap<String, WikiOrder>()
     private val load = SingleFlight(git.scope, limit = 30.seconds)
 
     @Volatile
@@ -145,16 +149,18 @@ class GitHubWikiStore(
         val changesBefore = pusher.allChanges()
         val known = cache.toMap().keys
         val inRepo = linkedMapOf<Pair<String, String>, GitHubTreeEntry>()
+        val orderFiles = linkedMapOf<String, GitHubTreeEntry>()
         for (entry in gh.listTree(root)) {
             if (entry.type != "blob") continue
+            WikiFile.orderAt(entry.path.removePrefix(root))?.let { orderFiles[it] = entry }
             val key = WikiFile.pageAt(entry.path.removePrefix(root)) ?: continue
             // A space can have both `_home.md` and an older `home.md`.
             if (key in inRepo && entry.path != repoPath(key.first, key.second)) continue
             inRepo[key] = entry
         }
         val wanted = inRepo.filter { (key, entry) -> !pusher.isPending(key) && (key in stubPages || cache[key]?.sha != entry.sha) }
-        val texts = runCatching { gh.getBlobTexts(wanted.values.map { it.sha }.distinct()) }.getOrDefault(emptyMap()).toMutableMap()
-        for (batch in wanted.values.filter { it.sha !in texts }.chunked(8)) {
+        val texts = runCatching { gh.getBlobTexts((wanted.values + orderFiles.values).map { it.sha }.distinct()) }.getOrDefault(emptyMap()).toMutableMap()
+        for (batch in (wanted.values + orderFiles.values).filter { it.sha !in texts }.chunked(8)) {
             coroutineScope {
                 batch.map { entry -> async { runCatching { gh.getFile(entry.path) }.getOrNull()?.let { entry.sha to it.content } } }.awaitAll()
             }.forEach { if (it != null) texts[it.first] = it.second }
@@ -167,6 +173,11 @@ class GitHubWikiStore(
                 WikiPage(space = key.first, path = key.second, title = WikiFile.titleFromPath(key.second), bodyMd = "", sha = entry.sha)
             }
             cacheFromRepo(key, page, entry.path, changesBefore[key] ?: 0, stub = text == null)
+        }
+        for (space in orders.toMap().keys + orderFiles.keys) {
+            if (pusher.isPending(orderKey(space)) || pusher.changes(orderKey(space)) != (changesBefore[orderKey(space)] ?: 0)) continue
+            val entry = orderFiles[space]
+            if (entry == null) orders.remove(space) else texts[entry.sha]?.let { cacheOrder(space, entry.path, entry.sha, it) }
         }
         for (key in known) {
             if (key !in inRepo && !pusher.isPending(key) && pusher.changes(key) == (changesBefore[key] ?: 0)) forget(key)
@@ -181,6 +192,76 @@ class GitHubWikiStore(
         cache[key] = page
         if (stub) stubPages += key else stubPages.remove(key)
         return page
+    }
+
+    private fun orderKey(space: String): String = "order:$space"
+
+    private fun cacheOrder(space: String, repoPath: String, sha: String, text: String) {
+        pusher.remember(repoPath, sha)
+        orders[space] = WikiOrderFile.parse(text)
+    }
+
+    override suspend fun getOrder(space: String): WikiOrder {
+        ensureLoaded()
+        return orders[space].orEmpty()
+    }
+
+    override suspend fun saveOrder(space: String, order: WikiOrder, change: WikiChange) {
+        orders[space] = order
+        pusher.enqueue(orderKey(space), "push wiki order") {
+            pusher.put(root + WikiFile.orderPathOf(space), WikiOrderFile.render(order), change.message(space, "pages"))
+        }
+    }
+
+    override suspend fun history(space: String, path: String): List<WikiRevision> {
+        val key = space to path
+        // Behind our own pushes, so that a change that was just saved is in it.
+        val commits = if (pusher.isPending(key)) {
+            git.runQueued("read wiki history", FIRST_LOAD_WAIT) { readHistory(space, path) }?.getOrThrow()
+        } else {
+            readHistory(space, path)
+        }
+        return commits ?: throw WikiException("unavailable", "the last change is still on its way to GitHub; try again")
+    }
+
+    private suspend fun readHistory(space: String, path: String): List<WikiRevision> {
+        val out = mutableListOf<WikiRevision>()
+        var at = path
+        var from: String? = null
+        while (out.size < MAX_REVISIONS) {
+            val commits = gh.listCommits(repoPath(space, at), from ?: gh.branch, MAX_REVISIONS - out.size).ifEmpty {
+                if (WikiFile.isHome(at)) gh.listCommits("$root$space/home.md", from ?: gh.branch, MAX_REVISIONS - out.size) else emptyList()
+            }
+            var movedFrom = ""
+            for (commit in commits) {
+                val change = WikiChange.of(commit.message)
+                out += WikiRevision(
+                    id = commit.sha,
+                    by = change?.by ?: commit.author.takeUnless { it.endsWith("[bot]") }.orEmpty(),
+                    at = commit.date,
+                    action = change?.action.orEmpty(),
+                    path = at,
+                    movedFrom = change?.movedFrom.orEmpty(),
+                    note = if (change == null) commit.message.lineSequence().first() else "",
+                )
+                // What was at this path before belongs to another page.
+                if (change != null && change.movedFrom.isNotEmpty()) {
+                    movedFrom = change.movedFrom
+                    from = commit.sha
+                    break
+                }
+            }
+            if (movedFrom.isEmpty()) break
+            at = movedFrom
+        }
+        return out
+    }
+
+    override suspend fun pageAt(space: String, path: String, revision: WikiRevision): WikiPage? {
+        val file = gh.getFile(repoPath(space, revision.path), ref = revision.id)
+            ?: (if (WikiFile.isHome(path)) gh.getFile("$root$space/home.md", ref = revision.id) else null)
+            ?: return null
+        return WikiFile.parse(space, revision.path, file.sha, file.content)
     }
 
     private fun forget(key: Pair<String, String>) {
@@ -241,13 +322,26 @@ class GitHubWikiStore(
         if (!loaded) return
         for (repoPath in paths) {
             if (!repoPath.startsWith(root)) continue
-            readPage(WikiFile.pageAt(repoPath.removePrefix(root)) ?: continue)
+            val rel = repoPath.removePrefix(root)
+            WikiFile.orderAt(rel)?.let { refreshOrder(it, repoPath) }
+            readPage(WikiFile.pageAt(rel) ?: continue)
         }
+    }
+
+    private suspend fun refreshOrder(space: String, repoPath: String) {
+        val changesBefore = pusher.changes(orderKey(space))
+        val file = gh.getFile(repoPath)
+        if (pusher.isPending(orderKey(space)) || pusher.changes(orderKey(space)) != changesBefore) return
+        if (file == null) orders.remove(space) else cacheOrder(space, repoPath, file.sha, file.content)
     }
 
     /** Reads what changed in the repo, for a resync that a person asked for. */
     suspend fun reload() {
         load.run { loadAll() }?.getOrThrow()
+    }
+
+    private companion object {
+        const val MAX_REVISIONS = 100
     }
 }
 

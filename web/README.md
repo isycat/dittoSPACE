@@ -49,6 +49,8 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 `node web/test/drag.mjs` moves cards, backlog rows and roadmap entries with a mouse and with a finger, on a desktop and a phone screen,
 and checks what is saved, also with an older server.
 
+`node web/test/wiki.mjs` moves pages in the wiki's page list with a mouse, a finger and keys, and restores an older version of a page.
+
 `node web/test/new-item.mjs` creates items with the new item dialog and checks the state they start in, and that they open in the dialog over the page you were on.
 
 `node web/test/roles.mjs` gives two people another role at nearly the same time, and checks that both keep it.
