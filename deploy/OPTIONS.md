@@ -75,13 +75,15 @@ not when it runs on GitHub. Let the registry clean up by itself. Save this as `c
 ```json
 [
   {"name": "keep-latest-2", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 2}},
-  {"name": "delete-old-untagged", "action": {"type": "Delete"}, "condition": {"tagState": "untagged", "olderThan": "1h"}}
+  {"name": "delete-old-server-images", "action": {"type": "Delete"}, "condition": {"tagState": "any", "olderThan": "1h", "packageNamePrefixes": ["<image>"]}}
 ]
 ```
 ```bash
 gcloud artifacts repositories set-cleanup-policies <repository> --project=<project> --location=<region> --policy=cleanup.json --no-dry-run
 ```
-The rule applies to every image in that repository. Images with a tag stay until you delete them; `deploy.mjs` adds none.
+`<image>` is the name of the server's image in that repository, without the tag. The rule removes old images with that name,
+or a name that starts with it, whether they have a tag or not, and leaves other images alone. The registry cleans up from
+time to time, so a third image can stay for a while after a deploy.
 
 ## A preview of main
 
