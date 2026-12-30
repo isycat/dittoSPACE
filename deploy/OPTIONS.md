@@ -65,31 +65,13 @@ the tag yourself does the same. When the new version is live, the server image i
 `ghcr.io/<owner>/<repository>:1.2.0`. The companion for Windows, macOS and Linux is built, signed and attached to the
 tag's GitHub Release. To undo a deploy, run `deploy.mjs back` yourself.
 
-The companion is signed with `COMPANION_RELEASE_KEY`, a secret of the Actions environment `companion-release`. Allow only
-tags like `release-*` to use that environment, because whoever has the key can ship an update to every companion. Without
-the secret, the server is still deployed and only the companion fails.
-
-GitHub signs in to Google with Workload Identity Federation, so no key is stored. Set it up once:
-1. Make a service account for deploys, with these roles and no others: Cloud Run Developer on the `dittospace` service,
-   Service Account User on the account the service runs as, Artifact Registry Writer on the repository with the server's
-   image, and on the project a custom role with `firebasehosting.sites.get`, `firebasehosting.sites.update`,
-   `firebase.clients.get` and `serviceusage.services.use`.
-2. Make a workload identity pool with an OIDC provider for `https://token.actions.githubusercontent.com`, the mapping
-   `google.subject=assertion.sub,attribute.repository_id=assertion.repository_id`, and this condition with your
-   repository's number (`gh api repos/<owner>/<repository> --jq .id`):
-   ```
-   assertion.repository_id == '<number>' && assertion.ref_type == 'tag' && assertion.ref.startsWith('refs/tags/release-') && assertion.workflow_ref.contains('/.github/workflows/deploy.yml@')
-   ```
-3. Give `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/attribute.repository_id/<number>`
-   the role Workload Identity User on that service account.
-4. In the repository's Actions secrets, save `DEPLOY_YAML` (the whole file), `GCP_WORKLOAD_IDENTITY_PROVIDER`
-   (`projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`) and `GCP_SERVICE_ACCOUNT` (its e-mail address).
+The workflow needs a sign-in to Google and a signing key of your own. Without the key, the server is still deployed and only
+the companion fails.
 
 ### Old server images
 
-Every deploy adds an image to the registry. `deploy.mjs up` removes all but the newest two when you run it yourself. The
-account that deploys from GitHub can't, because Artifact Registry Writer may add images but not delete them, and it says
-so in the log. Leave it that way, and let the registry clean up by itself. Save this as `cleanup.json`:
+Every deploy adds an image to the registry. `deploy.mjs up` removes all but the newest two when you run it yourself, but
+not when it runs on GitHub. Let the registry clean up by itself. Save this as `cleanup.json`:
 ```json
 [
   {"name": "keep-latest-2", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 2}},
@@ -108,17 +90,9 @@ new there. It uses your live server, so what you change in the preview changes y
 needs a newer server works only after the release. A second server on the same data is not safe: each server keeps tasks,
 wiki pages and message numbers in memory and would overwrite what the other one wrote.
 
-This needs "Deploy from GitHub with a tag" and "Your own domain".
-1. In Firebase Hosting, add a second site. It needs no link to a web app. Add your domain for it, such as
-   `preview.dittospace.example.com`, and also add that domain under **Authentication › Settings › Authorized domains**.
-2. Make a second service account with only the custom role from step 1 above, and Cloud Run Viewer on the `dittospace` service.
-3. Make a second workload identity **pool**, not a second provider in the first pool, because the first pool lets this
-   repository act as the account that deploys. Use the same mapping, and this condition:
-   ```
-   assertion.repository_id == '<number>' && assertion.event_name == 'push' && assertion.ref == 'refs/heads/main' && assertion.workflow_ref.contains('/.github/workflows/deploy.yml@')
-   ```
-   Give that pool's `principalSet` for your repository the role Workload Identity User on the second account.
-4. Save the Actions secrets `PREVIEW_SITE` (the site's name), `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` and `PREVIEW_SERVICE_ACCOUNT`.
+This needs "Deploy from GitHub with a tag", "Your own domain" and a sign-in to Google of its own. In Firebase Hosting, add
+a second site. It needs no link to a web app. Add your domain for it, such as `preview.dittospace.example.com`, and also
+add that domain under **Authentication › Settings › Authorized domains**.
 
 ## Companion self-update
 

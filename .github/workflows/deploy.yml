@@ -1,17 +1,13 @@
 name: Build and deploy
 
-# Every push to main is tested and built, and no other branch runs anything. If the secret PREVIEW_SITE is set, the
-# website of main's newest commit also goes to that Hosting site ("A preview of main" in deploy/OPTIONS.md). It talks to
+# Every push to main is tested and built, and no other branch runs anything. If a preview site is set up, the
+# website of main's newest commit also goes there ("A preview of main" in deploy/OPTIONS.md). It talks to
 # the live server. The server itself changes only with a release.
 #
 # To deploy a commit of main, run the workflow "Tag a release" or push a tag release-<version> (release-1.2.0) yourself.
 # The tag is tested and built, then the server and website go live, the server image is published as
 # ghcr.io/<owner>/<repository>:<version>, and the companion for Windows, macOS and Linux is built (companion.yml),
 # signed, and attached to the GitHub Release for that tag. Only the latest 3 GitHub Releases are kept.
-#
-# Only release-* tags can sign in to Google as the account that deploys, or read COMPANION_RELEASE_KEY (environment:
-# companion-release). Pushes to main sign in as another account, which can only publish websites. Pull requests and
-# forks can do neither.
 on:
   push:
     branches: [main]
@@ -122,7 +118,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
-      id-token: write # signs in to Google for an hour, without a stored key
+      id-token: write
     env:
       DS_HOSTING_SITE: ${{ secrets.PREVIEW_SITE }}
     steps:
@@ -183,7 +179,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
-      id-token: write # signs in to Google for an hour, without a stored key
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -266,7 +262,6 @@ jobs:
             gh api --method DELETE "${base}/versions/${id}" || true
           done
 
-  # The builds get only the public half, so nothing that Gradle runs can read the key.
   companion-key:
     if: startsWith(github.ref, 'refs/tags/release-')
     runs-on: ubuntu-latest
