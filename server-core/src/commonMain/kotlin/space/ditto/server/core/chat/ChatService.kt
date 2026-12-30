@@ -29,6 +29,8 @@ data class ChannelRecord(
     @SerialName("head_seq") val headSeq: Long = 0L,
     val pins: List<Long> = emptyList(),
     val public: Boolean = true,
+    /** Out of the channel list and closed for writing. Everything in it stays, and it can be restored. */
+    val archived: Boolean = false,
 ) {
     val isDm: Boolean get() = kind == "dm" || kind == "group_dm"
 }
@@ -49,6 +51,7 @@ data class ChannelView(
     val starred: Boolean = false,
     val pins: List<Long> = emptyList(),
     val public: Boolean = true,
+    val archived: Boolean = false,
 )
 
 @Serializable
@@ -187,7 +190,7 @@ class ChatService(
             val existing = store.getChannel(clean)
             if (existing != null) {
                 if (existing.kind == "channel" && existing.project.isBlank()) {
-                    val linked = existing.copy(project = clean)
+                    val linked = existing.copy(project = clean, archived = false)
                     store.saveChannel(linked)
                     linked
                 } else {
@@ -209,7 +212,7 @@ class ChatService(
             val existing = store.getChannel(clean)
             val target = when {
                 existing == null -> ChannelRecord(id = clean, name = clean, project = clean, public = true)
-                existing.kind == "channel" && existing.project.isBlank() -> existing.copy(project = clean)
+                existing.kind == "channel" && existing.project.isBlank() -> existing.copy(project = clean, archived = false)
                 else -> existing
             }
             store.saveChannel(target)
@@ -324,13 +327,22 @@ class ChatService(
 
     /** Whether the actor may post in [ch] and change what they posted there. */
     suspend fun canWriteIn(ch: ChannelRecord, actorId: String, actorRole: String): Boolean =
-        accessControl.can(actorId, actorRole, writePermission(ch))
+        !ch.archived && accessControl.can(actorId, actorRole, writePermission(ch))
 
     private fun writePermission(ch: ChannelRecord): Permission =
         if (ch.public) Permission.CHANNELS_POST_PUBLIC else Permission.CHANNELS_POST_PRIVATE
 
     private suspend fun requireCanWrite(ch: ChannelRecord, actorId: String, actorRole: String) =
         accessControl.require(actorId, actorRole, writePermission(ch))
+
+    /** Nobody writes in an archived channel, whatever they may do elsewhere. */
+    private fun requireOpen(ch: ChannelRecord) {
+        if (ch.archived) throw ChatException("forbidden", "#${ch.name} is archived. Restore it to write there.")
+    }
+
+    /** The channel as it is stored now, open for writing. Asked again once its changes wait for each other. */
+    private suspend fun openChannel(channelId: String): ChannelRecord =
+        (findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")).also(::requireOpen)
 
     suspend fun getChannel(id: String): ChannelRecord? = findOrEnsureChannel(id)
 
@@ -339,7 +351,7 @@ class ChatService(
             .filter { canAccessChannel(it, actorId, actorRole) }
             .map { ch ->
             val cur = store.getCursor(ch.id, actorId)
-            val unread = (ch.headSeq - cur.lastReadSeq).coerceAtLeast(0L)
+            val unread = if (ch.archived) 0L else (ch.headSeq - cur.lastReadSeq).coerceAtLeast(0L)
             val effectivePublic = ch.public && !isProjectPrivate(ch.project)
             ChannelView(
                 id = ch.id,
@@ -356,6 +368,7 @@ class ChatService(
                 starred = cur.starred,
                 pins = ch.pins,
                 public = effectivePublic,
+                archived = ch.archived,
             )
         }
 
@@ -391,6 +404,9 @@ class ChatService(
                 cleanProject.equals(slug, ignoreCase = true) &&
                 existing.project.equals(slug, ignoreCase = true) &&
                 existing.headSeq == 0L
+            if (existing.archived && canAccessChannel(existing, actorId, actorRole)) {
+                throw ChatException("invalid", "#$slug already exists. It is archived, and can be restored.")
+            }
             if (!isAutoProjectChannel) throw ChatException("invalid", "channel $slug already exists")
             val merged = existing.copy(
                 topic = topic.trim().ifEmpty { existing.topic },
@@ -490,7 +506,30 @@ class ChatService(
             starred = updatedCur.starred,
             pins = updatedCh.pins,
             public = updatedCh.public && !isProjectPrivate(updatedCh.project),
+            archived = updatedCh.archived,
         )
+        }
+    }
+
+    /**
+     * Archives a channel, or restores it. An archived one leaves the channel list, and nobody writes in it, but its history
+     * stays readable and can be searched. Whoever may delete channels may do this.
+     */
+    suspend fun setArchived(channelId: String, archived: Boolean, actorId: String, actorRole: String): ChannelRecord {
+        accessControl.require(actorId, actorRole, Permission.CHANNELS_DELETE)
+        return channelWrites.withLock(channelId) {
+            val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+            if (ch.isDm) throw ChatException("invalid", "a direct message can't be archived")
+            if (!accessControl.can(actorId, actorRole, Permission.ADMIN)) requireChannelAccess(ch, actorId, actorRole)
+            if (archived) {
+                if (ch.id.equals("general", ignoreCase = true)) throw ChatException("forbidden", "cannot archive #general")
+                if (ch.project.isNotBlank() && ch.project.equals(ch.id, ignoreCase = true)) {
+                    throw ChatException("forbidden", "cannot archive a project's own channel")
+                }
+            }
+            val next = ch.copy(archived = archived)
+            if (next != ch) store.saveChannel(next)
+            next
         }
     }
 
@@ -514,7 +553,7 @@ class ChatService(
 
         val mentions = ChatMentions.parse(trimmed) { it.lowercase() }
         val (updatedCh, msg) = channelWrites.withLock(channelId) {
-            if (store.getChannel(channelId) == null) throw ChatException("not_found", "channel $channelId not found")
+            requireOpen(store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found"))
             val stored = store.appendMessage(channelId) { seq ->
                 ChatMessageDto(
                     seq = seq,
@@ -558,7 +597,7 @@ class ChatService(
         listenerRole: String? = null,
     ): ChatMessageDto {
         val (channel, msg) = channelWrites.withLock(channelId) {
-            val before = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+            val before = openChannel(channelId)
             val stored = store.appendMessage(channelId) { seq ->
                 ChatMessageDto(
                     seq = seq,
@@ -605,7 +644,7 @@ class ChatService(
         if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
         if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
         val (_, msg) = channelWrites.withLock(channelId) {
-            val before = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+            val before = openChannel(channelId)
             val stored = store.appendMessage(channelId) { seq ->
                 ChatMessageDto(
                     seq = seq,
@@ -747,6 +786,7 @@ class ChatService(
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
         if (existing.author != actorId || existing.subscription != null) throw ChatException("forbidden", "only the author can edit")
         requireCanWrite(ch, actorId, actorRole)
+        requireOpen(ch)
         val trimmed = newText.trim()
         if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
         if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
@@ -774,6 +814,7 @@ class ChatService(
             accessControl.require(actorId, actorRole, Permission.MESSAGES_DELETE_OTHERS)
         } else if (!isAdmin && !accessControl.can(actorId, actorRole, Permission.MESSAGES_DELETE_OTHERS)) {
             requireCanWrite(ch, actorId, actorRole)
+            requireOpen(ch)
         }
         val updated = existing.copy(text = "", deleted = true, reactions = emptyMap())
         store.saveMessage(channelId, updated)
@@ -797,6 +838,7 @@ class ChatService(
             accessControl.require(actorId, actorRole, Permission.CHANNELS_READ_PUBLIC)
         }
         accessControl.require(actorId, actorRole, Permission.REACTIONS_WRITE)
+        requireOpen(ch)
         val all = store.listMessages(channelId)
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
         val clean = emoji.trim()
@@ -851,6 +893,7 @@ class ChatService(
             requireChannelAccess(ch, actorId, actorRole)
             accessControl.require(actorId, actorRole, Permission.CHANNELS_PIN)
         }
+        requireOpen(ch)
         val pins = ch.pins.toMutableList()
         if (pin) {
             if (seq !in pins) pins.add(seq)

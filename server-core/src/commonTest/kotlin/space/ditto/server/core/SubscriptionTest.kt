@@ -99,6 +99,19 @@ class SubscriptionTest {
     }
 
     @Test
+    fun anArchivedChannelHearsOfNewVersionsAgainOnceItIsRestored() = runTest {
+        setUp("releases", "design")
+        service.subscribe(mina, "releases", toolkit)
+        service.subscribe(mina, "design", toolkit)
+        chat.setArchived("releases", true, "alex", "owner")
+        assertEquals(1, service.receive("repo.example", "org.example:toolkit", "2.4.0", "").posted)
+        assertFailsWith<ChatException> { service.unsubscribe(mina, "releases", "", "org.example:toolkit") }
+        chat.setArchived("releases", false, "alex", "owner")
+        assertEquals(2, service.receive("repo.example", "org.example:toolkit", "2.5.0", "").posted)
+        assertEquals(listOf("2.5.0"), posts().mapNotNull { it.subscription?.version?.ifEmpty { null } })
+    }
+
+    @Test
     fun snapshotsAreOnlyPostedWhereTheyAreWanted() = runTest {
         setUp("releases", "nightly")
         service.subscribe(mina, "releases", toolkit)

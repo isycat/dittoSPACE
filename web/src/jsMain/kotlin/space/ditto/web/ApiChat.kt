@@ -93,6 +93,13 @@ object ApiChat : ChatSource {
         Follows.invalidateChannels()
     }
 
+    override suspend fun setArchived(channel: String, archived: Boolean) {
+        api("POST", "/api/chat/channels/$channel/" + if (archived) "archive" else "restore")
+        live[channel]?.let { live[channel] = it.copy(archived = archived) }
+        apiChans[channel]?.let { apiChans[channel] = it.copy(archived = archived) }
+        rebuildChannels()
+    }
+
     override fun hideChannel(channel: String) {
         if (hiddenDms.add(channel)) saveHiddenDms()
         // Clear any pending unread state for this DM before removing it locally.
@@ -192,7 +199,7 @@ object ApiChat : ChatSource {
             pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
             project = (c.project as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "mentions",
             seq = seq, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
-            public = isPublic,
+            public = isPublic, archived = c.archived == true,
         )
     }
 
@@ -257,6 +264,7 @@ object ApiChat : ChatSource {
     }
 
     private fun withUnread(c: ChatChannel): ChatChannel {
+        if (c.archived) return c.copy(unread = 0, mentions = 0)
         val read = maxOf(lastRead[c.id] ?: 0, localRead[c.id] ?: 0)
         // While a read mark is still on its way to the server, its mention count is already cleared.
         val sending = (localRead[c.id] ?: 0) > (lastRead[c.id] ?: 0)

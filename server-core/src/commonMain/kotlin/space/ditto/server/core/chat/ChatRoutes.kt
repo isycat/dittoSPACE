@@ -158,6 +158,19 @@ class ChatRoutes(
             }
         }
 
+        for ((action, archived) in listOf("archive" to true, "restore" to false)) routing.post("/api/chat/channels/{c}/$action") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val ch = service.setArchived(call.parameters["c"].orEmpty(), archived, p.member.id, p.member.role)
+                    val out = buildJsonObject {
+                        put("id", ch.id)
+                        put("archived", ch.archived)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                }
+            }
+        }
+
         routing.post("/api/chat/channels/{c}/read") {
             call.requireMember(verifier) { p ->
                 runChat(call) {

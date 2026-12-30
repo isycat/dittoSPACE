@@ -495,6 +495,7 @@ class FirestoreChatStore(
             put("wake_on", extras.wakeOn.ifBlank { "mentions" })
             put("coordinators", JsonArray(channel.coordinators.map(::JsonPrimitive)))
             put("public", channel.public)
+            put("archived", channel.archived)
             put("public_visible", publicVisible)
             put("private_project", isPrivProject)
         }
@@ -711,6 +712,7 @@ class FirestoreChatStore(
             headSeq = effectiveHead,
             pins = longList(f["pins"]),
             public = f["public"]?.jsonPrimitive?.booleanOrNull ?: (kind == "channel"),
+            archived = f["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
         )
         channelCachedAt[doc.id] = cachedAt
         return if (overwrite) {

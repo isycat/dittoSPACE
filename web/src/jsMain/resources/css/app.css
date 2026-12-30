@@ -253,12 +253,14 @@ pre { margin: 0; background: var(--fld); padding: 10px 12px; border-radius: 10px
   .rooms a:focus-visible, .rooms button:focus-visible { outline-offset: -2px; }
 }
 /* The segmented list: 2 px apart, 4 px corners between rows, 12 at the ends of a run. */
-.rooms a { display: flex; align-items: center; gap: 10px; min-height: var(--list-row); padding: 0 12px; margin-bottom: 2px; border-radius: 4px; background: var(--raised); color: var(--ink); font-size: 14px; line-height: 20px; font-weight: 400; text-decoration: none !important; transition: background .15s; }
-.rooms a:hover { background: linear-gradient(var(--hov), var(--hov)), var(--raised); } .rooms a[aria-current] { background: var(--sec-c); color: var(--on-sec-c); border-radius: 12px; }
-.rooms a > .ico .i { width: 18px; height: 18px; color: var(--mut); } .rooms a[aria-current] > .ico .i { color: inherit; }
+.rooms a, .rooms .archrow { display: flex; align-items: center; gap: 10px; min-height: var(--list-row); padding: 0 12px; margin-bottom: 2px; border-radius: 4px; background: var(--raised); color: var(--ink); font-size: 14px; line-height: 20px; font-weight: 400; text-decoration: none !important; transition: background .15s; }
+.rooms a:hover, .rooms .archrow:hover { background: linear-gradient(var(--hov), var(--hov)), var(--raised); } .rooms a[aria-current] { background: var(--sec-c); color: var(--on-sec-c); border-radius: 12px; }
+.rooms a > .ico .i, .rooms .archrow > .ico .i { width: 18px; height: 18px; color: var(--mut); } .rooms a[aria-current] > .ico .i { color: inherit; }
 .rooms a .mark { width: 18px; height: 18px; } .rooms a .bdg { color: var(--on-pri); }
-.rooms a:first-child, .rooms :not(a) + a { border-top-left-radius: 12px; border-top-right-radius: 12px; }
-.rooms a:not(:has(+ a)) { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
+.rooms a:first-child, .rooms :not(a, .archrow) + :is(a, .archrow) { border-top-left-radius: 12px; border-top-right-radius: 12px; }
+.rooms :is(a, .archrow):not(:has(+ :is(a, .archrow))) { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
+.rooms .archrow { width: 100%; border: 0; text-align: left; cursor: pointer; } .rooms .archrow .num { margin-left: -2px; color: var(--mut); }
+.archline { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 8px 12px 12px; min-height: 48px; padding: 0 8px 0 12px; font-size: 14px; line-height: 20px; color: var(--mut); }
 .rooms .h { font-size: 11px; line-height: 14px; font-weight: 400; color: var(--mut); padding: 10px 6px 2px 12px; min-height: 40px; box-sizing: border-box; }
 .thread { display: flex; flex-direction: column; overflow: hidden; }
 .thread > header { display: flex; align-items: center; gap: 8px; padding: 14px 18px 8px; }

@@ -120,7 +120,7 @@ private val PERM_LABELS = mapOf(
     "CHANNELS_CREATE_PRIVATE" to "Private channels",
     "CHANNELS_TOPIC_WRITE" to "Change channel topic",
     "CHANNELS_PIN" to "Pin messages",
-    "CHANNELS_DELETE" to "Delete channels",
+    "CHANNELS_DELETE" to "Archive and delete channels",
     "CHANNELS_OWNERS_WRITE" to "Change any channel's owners",
     "MESSAGES_DELETE_OTHERS" to "Delete others' messages",
     "REACTIONS_WRITE" to "React with emoji",

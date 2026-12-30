@@ -214,6 +214,12 @@ class FirestoreChatStoreTest {
         assertEquals(1, savedDoc["chunks"]?.jsonArray?.size)
         assertEquals("Updated topic", store.getChannel("general")?.topic)
 
+        // Archived is kept in the document, so it survives a restart. A document without it is open.
+        store.saveChannel(general.copy(archived = true))
+        assertEquals("true", server.docs["channels/general"]!!["archived"]?.jsonPrimitive?.content)
+        val restarted = FirestoreChatStore(server.client())
+        assertEquals(listOf(true, false), listOf("general", "legacy").map { restarted.getChannel(it)?.archived })
+
         // Deleting a channel deletes `channels/{id}` and evicts cache.
         assertTrue(store.deleteChannel("legacy"))
         assertNull(server.docs["channels/legacy"])

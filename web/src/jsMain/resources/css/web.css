@@ -776,7 +776,7 @@ a.at { text-decoration: none; }
   .chat .chtitle h3 { display: flex; align-items: center; }
   .chat .chev { display: inline-flex !important; color: var(--mut); margin-left: 2px; transition: transform .3s var(--spring, cubic-bezier(.34,1.56,.64,1)); }
   .chat.rooms-open .chev { transform: rotate(180deg); }
-  .chat > .rooms a { min-height: 48px; }
+  .chat > .rooms :is(a, .archrow) { min-height: 48px; }
 }
 
 /* Phone top bar: the project menu fills the free room, and the search is an icon. */

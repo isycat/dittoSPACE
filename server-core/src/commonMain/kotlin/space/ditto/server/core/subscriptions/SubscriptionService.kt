@@ -293,8 +293,9 @@ class SubscriptionService(
     }
 
     private suspend fun requireChange(actor: SubscriptionActor, id: String) {
-        requireChannel(actor, id)
+        val channel = requireChannel(actor, id)
         accessControl.require(actor.id, actor.role, Permission.SUBSCRIPTIONS_MANAGE)
+        if (channel.archived) throw ChatException("forbidden", "#$id is archived. Restore it to change what it follows.")
     }
 
     private suspend fun resolveMention(raw: String): String {
@@ -355,6 +356,8 @@ class SubscriptionService(
         } ?: return EventResult(duplicate = true, posted = 0)
         var posted = 0
         for ((channel, subscription) in targets) {
+            // An archived channel keeps what it follows, and hears of new versions again once it is restored.
+            if (runCatching { chat.getChannel(channel)?.archived }.getOrNull() == true) continue
             // One channel that fails must not keep the version from the others.
             runCatching { postRelease(channel, subscription, version, previous, safeLink) }
                 .onSuccess { posted++ }

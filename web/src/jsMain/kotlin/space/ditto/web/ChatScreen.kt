@@ -114,7 +114,7 @@ fun ChatScreen(s: SessionState.Member) {
     if (src === ApiChat && ApiChat.available == null) { E("div", "card empty") { E("span", "mut") { T("Loading chat…") } }; return }
     val ch = chans.firstOrNull { it.id == ChatUi.channel }
         ?: chans.firstOrNull { it.id == "general" }
-        ?: chans.firstOrNull { it.kind == "channel" }
+        ?: chans.firstOrNull { it.kind == "channel" && !it.archived }
         ?: chans.firstOrNull()
     if (ch == null) { E("div", "card empty") { E("span", "mut") { T("No channels yet.") } }; return }
     val view = ChatUi.view
@@ -138,13 +138,15 @@ fun ChatScreen(s: SessionState.Member) {
     src.note?.let { E("div", "pagehead chathead") { E("span", "pill ter", title = "The chat API is not live yet") { Icon("bolt"); T(it) } } }
     val coordIds = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } } else null
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
+    val undo = remember { UndoOffer() }
+    UndoSnack(undo)
     var roomsWidth by remember {
         mutableStateOf(
             kotlinx.browser.localStorage.getItem("ds-chat-rooms-w")?.toDoubleOrNull()?.coerceIn(180.0, 480.0) ?: 256.0,
         )
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands, LocalChannels provides chans.filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else ""), "--rooms-w:${roomsWidth.toInt()}px") {
-        Rooms(src, chans, if (view == null) ch.id else "", roomsWidth) { w, save ->
+        Rooms(src, chans, if (view == null) ch.id else "", roomsWidth, undo) { w, save ->
             roomsWidth = w
             if (save) kotlinx.browser.localStorage.setItem("ds-chat-rooms-w", w.toInt().toString())
         }
@@ -171,6 +173,10 @@ fun ChatScreen(s: SessionState.Member) {
             Stream(src, ch, me, canPost)
             val ph = if (ch.kind != "channel") "Message ${ch.name}" else "Message #${ch.name}"
             if (canPost) SendBox(ch.id, ph, onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, notify = notify) }
+            else if (ch.archived) E("div", "archline") {
+                E("span") { T("This channel is archived.") }
+                if (Permissions.can("CHANNELS_DELETE")) E("button", "btn txt", onClick = { restore(src, ch) }) { T("Restore") }
+            }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
             val canPost = canPostIn(ch)
@@ -180,10 +186,17 @@ fun ChatScreen(s: SessionState.Member) {
 }
 
 /** Whether I may write in [ch], which includes changing what I wrote there. */
-private fun canPostIn(ch: ChatChannel) = Permissions.can(if (ch.public) "CHANNELS_POST_PUBLIC" else "CHANNELS_POST_PRIVATE")
+private fun canPostIn(ch: ChatChannel) = !ch.archived && Permissions.can(if (ch.public) "CHANNELS_POST_PUBLIC" else "CHANNELS_POST_PRIVATE")
+
+private fun canReactIn(ch: ChatChannel) = !ch.archived && Permissions.can("REACTIONS_WRITE")
+
+/** Everything but #general and a project's own channel: those are always there. */
+private fun canBeArchived(c: ChatChannel) = c.kind == "channel" && c.id != "general" && !c.project.equals(c.id, ignoreCase = true)
+
+private fun restore(src: ChatSource, c: ChatChannel) = chatTry("Restoring #${c.name}") { src.setArchived(c.id, false); Ui.toast("Restored #${c.name}") }
 
 @Composable
-private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, roomsWidth: Double, onResizeRooms: (Double, Boolean) -> Unit) {
+private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, roomsWidth: Double, undo: UndoOffer, onResizeRooms: (Double, Boolean) -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     val ppl = LocalPeople.current
     val canDeleteChannel = Permissions.can("CHANNELS_DELETE")
@@ -197,7 +210,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
             ChatUi.thread = 0
             if (ChatUi.side != null) ChatUi.side = null
             val fallback = src.channels().firstOrNull { it.id == "general" }?.id
-                ?: src.channels().firstOrNull { it.kind == "channel" }?.id
+                ?: src.channels().firstOrNull { it.kind == "channel" && !it.archived }?.id
             if (fallback != null) {
                 if (ChatUi.view == null) Ui.navigate("/chat/$fallback") else ChatUi.channel = fallback
             }
@@ -236,7 +249,14 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
     }
     fun channelMenu(c: ChatChannel) = buildList {
         add(MenuItem("tune", "Channel settings") { open(c.id); ChatUi.side = "details" })
-        if (canDeleteChannel && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
+        if (canDeleteChannel && c.archived) add(MenuItem("undo", "Restore") { restore(src, c) })
+        else if (canDeleteChannel && canBeArchived(c)) add(MenuItem("inventory_2", "Archive channel") {
+            chatTry("Archiving #${c.name}") {
+                src.setArchived(c.id, true)
+                undo.show("Archived #${c.name}") { src.setArchived(c.id, false) }
+            }
+        })
+        if (canDeleteChannel && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true, dividerBefore = true) { deleteChannel(c) })
     }
     fun dmMenu(c: ChatChannel) = listOf(MenuItem("close", "Hide conversation") { hideDm(c.id) })
     val resizeHandle: @Composable () -> Unit = {
@@ -312,15 +332,30 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
             if (canCreatePublic || canCreatePrivate) E("button", "ib s", title = "New channel", onClick = { newChannel(src, canCreatePublic, canCreatePrivate) }) { Icon("add") }
         }
         // #general always sits at the top; nobody is subscribed to #general so it only badges on @mentions/@all.
-        chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
+        chans.filter { it.kind == "channel" && it.project.isEmpty() && !it.archived }.sortedBy { it.id != "general" }.forEach { c ->
             val badge = if (c.id == "general") c.mentions else c.unread
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { channelMenu(c) }) {
                 Icon("tag"); E("span", if (badge > 0) "unr grow ell" else "grow ell") { T(c.name) }
                 if (badge > 0) E("span", "bdg") { T(badge.toString()) }
             }
         }
+        val archived = chans.filter { it.kind == "channel" && it.archived }
+        var unfolded by remember { mutableStateOf(false) }
+        // The open channel is never hidden in the folded row.
+        val inside = archived.any { it.id == current }
+        androidx.compose.runtime.LaunchedEffect(current, inside) { if (inside) unfolded = true }
+        if (archived.isNotEmpty()) {
+            E("button", "archrow", attrs = mapOf("type" to "button", "aria-expanded" to unfolded.toString()), onClick = { unfolded = !unfolded }) {
+                Icon("inventory_2"); E("span") { T("Archived") }; E("span", "num") { T(archived.size.toString()) }
+            }
+            if (unfolded) archived.forEach { c ->
+                E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { channelMenu(c) }) {
+                    Icon("tag"); E("span", "grow ell") { T(c.name) }
+                }
+            }
+        }
         // Each project's main channel, under the project's own tile and name.
-        val projChans = chans.filter { it.kind == "channel" && it.project.isNotEmpty() }
+        val projChans = chans.filter { it.kind == "channel" && it.project.isNotEmpty() && !it.archived }
         if (projChans.isNotEmpty()) {
             E("div", "h") { T("Projects") }
             projChans.map { it to projectName(it.project) }.sortedBy { it.second.lowercase() }.forEach { (c, pname) ->
@@ -471,7 +506,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                 E("button", "btn sm tonal", onClick = { src.retry(ch.id, m.local) }) { T("Retry") }
                 E("button", "btn sm txt", onClick = { src.discard(ch.id, m.local) }) { T("Discard") }
             }
-            if (m.reactions.isNotEmpty()) E("div", "rxrow") { Reactions(m.reactions, me, compact = true, canReact = Permissions.can("REACTIONS_WRITE")) { code -> src.react(ch.id, m.seq, code, me) } }
+            if (m.reactions.isNotEmpty()) E("div", "rxrow") { Reactions(m.reactions, me, compact = true, canReact = canReactIn(ch)) { code -> src.react(ch.id, m.seq, code, me) } }
             if (!inThread && m.replyCount > 0) {
                 E("button", "replies", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) {
                     val who = src.messages(ch.id, m.seq).filter { it.seq != m.seq }.map { it.author }.distinct()
@@ -527,7 +562,7 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
     fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
-        if (Permissions.can("REACTIONS_WRITE")) Button({ classes("ib", "s"); attr("title", "Add reaction"); attr("aria-haspopup", "menu"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
+        if (canReactIn(ch)) Button({ classes("ib", "s"); attr("title", "Add reaction"); attr("aria-haspopup", "menu"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
         if (canPost && !inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.activeMsg = null; ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
         if (canPost) E("button", "ib s", title = "Quote", onClick = { ChatUi.activeMsg = null; quote() }) { Icon("format_quote") }
         E("button", "ib s", title = "Copy text", onClick = { ChatUi.activeMsg = null; copy() }) { Icon("content_copy") }
@@ -812,7 +847,7 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
         val p = people[id]
         MentionCand("@", id, p?.name?.takeIf { it.isNotBlank() } ?: id, p?.agent ?: CoordDir.looksLikeCoordinator(id))
     }.sortedWith(compareBy({ it.id !in members && it.id !in agents }, { it.bot }, { it.label.lowercase() }))
-    val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
+    val hashes = chans.filter { it.kind == "channel" && !it.archived }.map { MentionCand("#", it.id, it.name) }
     // Group mentions (backend groups.go), channels only.
     val groups = if (ch.kind != "channel") emptyList() else listOfNotNull(
         MentionCand("@", "owners", if (ch.project.isNotEmpty()) "Project & channel owners" else "Channel owners (admins)", bot = false),

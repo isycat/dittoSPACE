@@ -219,7 +219,7 @@ fun ChannelSubscriptions(ch: ChatChannel) {
     LaunchedEffect(Unit) { Subscriptions.loadSources() }
     val people = LocalPeople.current
     val list = Subscriptions.of(ch.id)
-    val canEditSubs = Permissions.can("SUBSCRIPTIONS_MANAGE")
+    val canEditSubs = Permissions.can("SUBSCRIPTIONS_MANAGE") && !ch.archived
     E("div", "lab") { T("Subscriptions") }
     if (list == null) E("p", "mut") { T("Loading…") }
     else if (list.isEmpty()) E("p", "mut") { T("This channel follows nothing yet.") }

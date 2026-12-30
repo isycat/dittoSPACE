@@ -406,7 +406,7 @@ class McpHandler(
         "chat_channels" -> {
             val svc = chat ?: return "chat unavailable"
             accessControl.require(coordinatorId, "robot", Permission.CHANNELS_READ_PUBLIC)
-            val list = svc.listChannels(coordinatorId, actorRole = "robot")
+            val list = svc.listChannels(coordinatorId, actorRole = "robot").filterNot { it.archived }
             CoreJson.encodeToString(list)
         }
 

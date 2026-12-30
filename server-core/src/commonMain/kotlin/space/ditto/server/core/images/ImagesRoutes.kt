@@ -243,6 +243,10 @@ class ImagesRoutes(
                 call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"channel not found"}""")
                 return false
             }
+            if (ch.archived) {
+                call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"the channel is archived"}""")
+                return false
+            }
             val isAdmin = accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN, project = null)
             if (!isAdmin) {
                 if (!chatSvc.canAccessChannel(ch, principal.member.id, principal.member.role)) {

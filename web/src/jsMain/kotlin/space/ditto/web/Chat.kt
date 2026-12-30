@@ -26,6 +26,8 @@ data class ChatChannel(
     /** Project channels: "all" (a plain message wakes subscribers) or "mentions" (only @mentions do). */
     val wakeOn: String = "all",
     val public: Boolean = true,
+    /** Out of the list and closed for writing; its history stays, and it can be restored. */
+    val archived: Boolean = false,
 ) {
     /** True when this channel has subscribers who are woken by plain messages (project channel). */
     val hasSubscribers: Boolean get() = kind == "channel" && project.isNotEmpty()
@@ -89,6 +91,8 @@ interface ChatSource {
     suspend fun createChannel(name: String, topic: String, public: Boolean = true): String
     /** Permanently delete a channel on the server and drop it locally. Throws with the server's reason. */
     suspend fun deleteChannel(channel: String)
+    /** Archives a channel, or restores it. Throws with the server's reason. */
+    suspend fun setArchived(channel: String, archived: Boolean)
     /** Hide a conversation locally (e.g. a DM) so it disappears from the list immediately. */
     fun hideChannel(channel: String) {}
     /** Opens (or finds) the DM with [users] (one person or coordinator, or several for a group); returns its id. */
@@ -197,6 +201,10 @@ object SampleChat : ChatSource {
         if (channel == "general") error("cannot delete #general")
         chans = chans.filter { it.id != channel }
         msgs.remove(channel)
+        version++
+    }
+    override suspend fun setArchived(channel: String, archived: Boolean) {
+        chans = chans.map { if (it.id == channel) it.copy(archived = archived, unread = 0) else it }
         version++
     }
     override fun hideChannel(channel: String) {
