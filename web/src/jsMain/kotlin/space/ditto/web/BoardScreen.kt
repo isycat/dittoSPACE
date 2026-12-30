@@ -58,6 +58,7 @@ import space.ditto.web.ui.focusMenuRowOnHover
 import space.ditto.web.ui.handleMenuKeyDown
 import space.ditto.web.ui.middleScroll
 import space.ditto.web.ui.openMenu
+import space.ditto.web.ui.rowMenu
 import space.ditto.web.ui.sortByDragging
 
 /** Sort order inside each state group or lane. Kept per browser with the filter (spec §2.12 "filters kept per user"). */
@@ -753,9 +754,19 @@ private fun ListView(rows: List<BoardRow>, filter: Filter, me: String?, done: Bo
     }
 }
 
+/** What a right click or a long press on an item's row or card offers: the same as "More actions" on the item itself. */
+private fun itemMenu(r: BoardRow, data: DataSource): List<MenuItem> = listOfNotNull(
+    if (Permissions.can("ITEMS_WRITE", Config.project)) MenuItem("edit", "Edit") { Ui.editItem = r.id; Ui.openItem(r.id) } else null,
+    MenuItem("link", "Copy link") { Hotkeys.copyLink(r.id) },
+    if (Permissions.can("ITEMS_DELETE", Config.project)) MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
+        confirmDeleteItem(r.id, r.displayTitle(), data)
+    } else null,
+)
+
 /** Two-line row, same height for every row: title line, then id · priority · updated · tags; one right-hand meta cluster. */
 @Composable
 private fun ItemRow(r: BoardRow, focused: Boolean, movable: Boolean) {
+    val data = LocalData.current
     val people = LocalPeople.current
     if (r.invalid != null) {
         Div({ classes("it", "bad"); attr("data-row", r.id); if (focused) classes("kf") }) {
@@ -785,6 +796,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean, movable: Boolean) {
         if (isProject) classes("it-project")
         attr("data-row", r.id); if (focused) classes("kf")
         if (movable) { attr("data-drag", r.id); attr("data-group", r.state) }
+        rowMenu { itemMenu(r, data) }
         onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0 && (e.target as? org.w3c.dom.Element)?.closest("a, button") == null) Ui.openItem(r.id) }
     }) {
         if (isProject) {
@@ -1460,6 +1472,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                     attr("tabindex", "0")
                                     attr("data-href", Route.Item(r.id).path)
                                     if (canMove) attr("data-drag", r.id)
+                                    rowMenu { itemMenu(r, data) }
                                     if (!hasFooter) classes("no-foot")
                                     if (ordered.indexOf(r) == Ui.focus) classes("kf")
                                     onClick { e ->
@@ -1562,6 +1575,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                         attr("role", "link")
                                         attr("tabindex", "0")
                                         attr("data-href", Route.Item(r.id).path)
+                                        rowMenu { itemMenu(r, data) }
                                         onClick { e ->
                                             if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id)
                                         }

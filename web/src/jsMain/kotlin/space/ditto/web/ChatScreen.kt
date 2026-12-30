@@ -252,6 +252,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
                     val pe = ev.asDynamic()
                     if ((pe.button as? Int ?: 0) == 0) {
                         dragging = true
+                        el.classList.add("on")
                         pointerId = pe.pointerId as Int
                         startX = (pe.clientX as Number).toDouble()
                         startW = (el.parentElement?.getBoundingClientRect()?.width ?: roomsWidth)
@@ -276,6 +277,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
                         val pe = ev.asDynamic()
                         if ((pe.pointerId as Int) == pointerId) {
                             dragging = false
+                            el.classList.remove("on")
                             runCatching { el.asDynamic().releasePointerCapture(pointerId) }
                             kotlinx.browser.document.body?.style?.removeProperty("user-select")
                             onResizeRooms(latestW, true)

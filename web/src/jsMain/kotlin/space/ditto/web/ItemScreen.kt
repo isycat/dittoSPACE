@@ -150,6 +150,10 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
         editFromBody = fromBody
         editing = true
     }
+    androidx.compose.runtime.LaunchedEffect(item.id) {
+        if (Ui.editItem == item.id && canWrite) startEdit(fromBody = false)
+        Ui.editItem = null
+    }
     fun saveTicks() {
         if (saving) return
         saving = true
@@ -247,7 +251,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                                             Hotkeys.copyLink(item.id)
                                         },
                                         if (canDelete) space.ditto.web.ui.MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
-                                            confirmDeleteItem(item, data, inModal)
+                                            confirmDeleteItem(item.id, resolvedTitle, data) { if (inModal) Ui.closeItem() else Ui.navigate(Route.Backlog.path) }
                                         } else null,
                                     ),
                                 )
@@ -371,16 +375,17 @@ private fun StateMenu(state: String, onPick: (String) -> Unit) {
     }) { StatePill(state, big = true) }
 }
 
-private fun confirmDeleteItem(item: Item, data: DataSource, inModal: Boolean) {
+/** Asks first. [then] runs once the item is gone. */
+internal fun confirmDeleteItem(id: String, title: String, data: DataSource, then: () -> Unit = {}) {
     Dlg.confirm(
-        "Delete ${item.id}?",
-        "This removes \"${item.displayTitle()}\" from the backlog. It remains in the data repo's git history.",
+        "Delete $id?",
+        "This removes \"$title\" from the backlog. It remains in the data repo's git history.",
         "Delete",
         danger = true,
     ) {
-        data.delete(item.id)
-        if (inModal) Ui.closeItem() else Ui.navigate(Route.Backlog.path)
-        Ui.toast("Deleted ${item.id}")
+        data.delete(id)
+        then()
+        Ui.toast("Deleted $id")
     }
 }
 
@@ -752,7 +757,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                     classes("btn", "sm", "txt")
                     style { property("color", "var(--err)") }
                     attr("title", "Delete item")
-                    onClick { confirmDeleteItem(item, data, inModal) }
+                    onClick { confirmDeleteItem(item.id, item.displayTitle(), data) { if (inModal) Ui.closeItem() else Ui.navigate(Route.Backlog.path) } }
                 }) { Icon("delete", "s"); Text("Delete") }
             }
         }

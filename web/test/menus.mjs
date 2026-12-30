@@ -34,6 +34,29 @@ const TESTS = {
     await press(PRIORITY);
     await until(opened(PRIORITY));
   }],
+  "a right click on a row or a card opens the item's own menu": [LIST, DESKTOP, async ({ run, until, press, key }) => {
+    const row = `[...document.querySelectorAll(".it.rowlink")].find((r) => r.innerText.includes(${JSON.stringify(SHOWN)}))`;
+    const menu = `[...document.querySelectorAll('.popmenu [role^="menuitem"]')].map((e) => e.innerText.trim()).join()`;
+    const entry = (name) => `[...document.querySelectorAll('.popmenu [role^="menuitem"]')].find((e) => e.innerText.trim() === "${name}")`;
+    const rightClick = (e) => run(`(() => { const e = ${e}, r = e.getBoundingClientRect(); e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 90, clientY: r.top + 20 })); })()`);
+    for (const path of ["items", "board"]) {
+      const at = path === "items" ? row : CARD;
+      if (path === "board") { await press(`document.querySelector('a[href$="/board"]')`); }
+      await until(`!!${at}`);
+      await rightClick(at);
+      await until(`${menu} === "Edit,Copy link,Delete item"`);
+      await press(entry("Delete item"));
+      await until(`document.querySelector('[role="alertdialog"]')?.innerText.includes(${JSON.stringify(SHOWN)})`);
+      await key("Escape");
+      await until(`!document.querySelector('[role="alertdialog"]')`);
+      await rightClick(at);
+      await until(`!!${entry("Edit")}`);
+      await press(entry("Edit"));
+      await until(`document.querySelector('.itemmodal [aria-label="Edit title"]')?.value === ${JSON.stringify(SHOWN)}`);
+      await key("Escape"); await key("Escape");
+      await until(`!document.querySelector(".itemmodal")`);
+    }
+  }],
   "a press on the menu's own button closes it": [LIST, DESKTOP, async ({ until, press }) => {
     for (const own of [PRIORITY, SORT, PROJECT, ACCOUNT]) {
       await press(own);

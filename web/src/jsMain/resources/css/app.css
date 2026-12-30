@@ -244,9 +244,14 @@ pre { margin: 0; background: var(--fld); padding: 10px 12px; border-radius: 10px
 
 /* ---------- Chat ---------- */
 .chat { display: grid; grid-template-columns: var(--chatcols); gap: 14px; flex: 1; min-height: 0; }
-.chat > .rooms { background: var(--card); }
 .chat > * { background: none; border-radius: 16px; min-height: 0; }
 .rooms > .hintlist { padding: 8px; }
+@media (min-width: 840px) {
+  /* No ground of their own. The free 8 px at the right hold the handle that sets the width. */
+  .chat > .rooms { border-radius: 0; }
+  .rooms > .hintlist { padding: 0 8px 0 0; }
+  .rooms a:focus-visible, .rooms button:focus-visible { outline-offset: -2px; }
+}
 /* The segmented list: 2 px apart, 4 px corners between rows, 12 at the ends of a run. */
 .rooms a { display: flex; align-items: center; gap: 10px; min-height: var(--list-row); padding: 0 12px; margin-bottom: 2px; border-radius: 4px; background: var(--raised); color: var(--ink); font-size: 14px; line-height: 20px; font-weight: 400; text-decoration: none !important; transition: background .15s; }
 .rooms a:hover { background: linear-gradient(var(--hov), var(--hov)), var(--raised); } .rooms a[aria-current] { background: var(--sec-c); color: var(--on-sec-c); border-radius: 12px; }

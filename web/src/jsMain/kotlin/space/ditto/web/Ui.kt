@@ -182,6 +182,8 @@ object Ui {
     var popMenu: space.ditto.web.ui.PopMenu? by mutableStateOf(null)
     var datePick: space.ditto.web.ui.DateRequest? by mutableStateOf(null)
     /** Item shown in the quick-view modal (?item= on the current URL). */
+    /** The item that opens ready to edit, set by "Edit" in a row's menu. */
+    var editItem: String? = null
     var modalItem: String? by mutableStateOf(itemParam())
         private set
     /** True while the quick-view item modal has an open edit form, unsaved ticks, or typed comment draft. */
