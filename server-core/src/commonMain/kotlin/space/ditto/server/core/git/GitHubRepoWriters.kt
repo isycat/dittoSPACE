@@ -19,7 +19,7 @@ fun interface RepoWriters {
 }
 
 /**
- * Asks GitHub, as the events App, which only needs its `metadata: read` permission for it.
+ * The owner of a personal repository may write to it. For everybody else this asks GitHub, as the events App, which only needs its `metadata: read` permission for it.
  * `author_association` in the event is not enough: `MEMBER` and `COLLABORATOR` can be people who may only read.
  */
 class GitHubRepoWriters(
@@ -31,6 +31,7 @@ class GitHubRepoWriters(
 
     override suspend fun canWrite(repo: String, login: String): Boolean {
         if (!REPO.matches(repo) || !LOGIN.matches(login)) return false
+        if (login.equals(repo.substringBefore('/'), ignoreCase = true)) return true // the owner's own repository
         return try {
             permission(repo, login) in WRITING
         } catch (e: CancellationException) {
@@ -42,7 +43,10 @@ class GitHubRepoWriters(
     }
 
     private suspend fun permission(repo: String, login: String): String? {
-        val creds = app()?.takeIf { it.isValid } ?: return null
+        val creds = app()?.takeIf { it.isValid } ?: run {
+            println("github: no events App is connected, so a pull request was ignored: only its repository's owner is known to have write access")
+            return null
+        }
         val key = "${creds.appId}/${repo.lowercase()}"
         val token = tokens[key] ?: tokens.putIfAbsent(
             key,

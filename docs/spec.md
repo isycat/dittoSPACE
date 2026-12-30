@@ -193,6 +193,7 @@ projects:
     name: Example CAD
     repos: [your-org/example-cad]
     tracked_branches: [dev] # optional: besides the default branch, whose failed builds are posted (§7)
+    tracked_tags: ["v*"]    # optional: release tags whose failed builds are posted too (§7)
     pr_merge_closes: false  # optional: true marks items done when a pull request that closes them is merged (§7)
     followable: false
     lead: cad-coord        # optional: the coordinator woken for unassigned items (§5.6)
@@ -995,8 +996,9 @@ Two apps (plan, review G11), both owned by the owner's account.
 - Repo → project mapping from `projects.yaml`. Events from unmapped repos are dropped.
 - **Pull requests and items.** A pull request that names an item (`CAD-12` in its title, description or branch) is linked to it, with its status. When it opens for review (opened, reopened or marked ready, not as a draft), a `ready` or `in_progress` item moves to `review`. Editing a pull request moves only items it did not name before. Nothing moves backwards, and nobody is woken. The state changes only when the item's project lists the repository.
   - Merging leaves the state alone, unless the project has `pr_merge_closes: true` ("Merged pull request" in Settings › Projects). Then merging into the default or a tracked branch moves the item to `done`, if the title or branch names it or the description says `closes`, `fixes` or `resolves` before it, and no other open pull request is linked to it. `blocked`, `dropped` and `wontfix` items stay as they are.
-  - Anybody can open a pull request on a public repository. So the server asks GitHub whether its author has write access (`GET /repos/{repo}/collaborators/{login}/permission`, as the events app). If not, or if GitHub doesn't say, the pull request changes nothing and its text is stored nowhere. Only a link to it that a member added keeps its status up to date.
+  - Anybody can open a pull request on a public repository. The owner of a personal repository has write access. For anybody else the server asks GitHub whether the author has it (`GET /repos/{repo}/collaborators/{login}/permission`, as the events app). If not, if GitHub doesn't say, or if no events app is connected (Settings › GitHub says so), the pull request changes nothing and its text is stored nowhere. Only a link to it that a member added keeps its status up to date.
 - **Failed builds.** A failed workflow run of a `push` to the default branch, or to one of the project's `tracked_branches` ("Failed build alerts" in Settings › Projects), is posted in the channel of each project that lists the repository. Pull request checks, manual runs and cancelled runs are not. The post wakes nobody.
+  - `tracked_tags` ("Failed release alerts") names release tags the same way, with `*` for any text, as in `v*`. A failed build of one is posted whether a push, GitHub's release page or a person or workflow (`workflow_dispatch`) started it. GitHub gives a run only a name, not whether it is a tag, so a branch that fits counts too, and `*` alone is refused. Two apps or webhooks that report the same run lead to one post. No tag is tracked until a project names one.
 - GitHub does not redeliver failed webhooks [V review E10]:
   - Data repo: `sys/git.head_sha`. On a push whose `before` differs, or on cold start if branch head differs, one compare call catches up. Own pushes (head already indexed) are skipped.
   - Outside pushes to `items/` update the index and create no events. Outside pushes to `config/` are not applied until the owner confirms them in Settings. No coordinator runtime's GitHub access includes the data repo.

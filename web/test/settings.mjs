@@ -47,6 +47,7 @@ function server(may) {
     if (path === "projects") return { projects };
     if (path === "deleted-projects") return { projects: deleted };
     const data = structuredClone(answer(path));
+    if (path === "github/status") data.events_app_configured = false;
     if (path === "access") data.config.actors = Object.fromEntries(members.map((m) => [m.id, [m.role]]));
     if (path === "access" && !may) data.permissions = data.permissions.filter((p) => p !== "ADMIN" && !NEW.includes(p));
     return data;
@@ -141,12 +142,22 @@ const TESTS = {
     await until(`!${named("Remove branch dev")}`);
     await click(button("Undo"));
     await until(named("Remove branch dev"));
+    await enter(named("Add release tag for Example CAD"), "v*");
+    await click(`${named("Add release tag for Example CAD")}.parentElement.querySelector("button")`);
+    await until(named("Remove release tag v*"));
+    if (!sent.at(-1).includes('"tracked_tags":["v*"]')) throw new Error(`sent ${sent.at(-1)}`);
     await click(merge);
     await click(`[...document.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')].find((e) => e.innerText.includes("Marks its items done"))`);
     await until(`${merge}.innerText.includes("Marks its items done")`);
     if (!sent.at(-1).includes('"pr_merge_closes":true')) throw new Error(`sent ${sent.at(-1)}`);
     await run(`${merge}.scrollIntoView({ block: "center" })`);
     await picture("project-github");
+  }],
+  "a missing GitHub App says what doesn't work without it": [true, "s-github", "Example CAD", async ({ run, until, picture }) => {
+    await until(`document.getElementById("s-github")?.innerText.includes("only pull requests by a repository's owner")`);
+    await until(button("Connect GitHub App"));
+    await run(`document.getElementById("s-github").scrollIntoView()`);
+    await picture("github");
   }],
   "somebody without the permissions is offered none of it": [false, "s-people", "Corin", async ({ run, until, click, compact }) => {
     if (compact) return;
@@ -177,7 +188,7 @@ await Promise.all(Object.entries(screens).flatMap(([size, screen]) => Object.ent
       writeFileSync(join(pictures, `settings-${size}-${part}.png`), Buffer.from((await tab("Page.captureScreenshot")).data, "base64"));
     };
     await open(`${site.origin}/settings`);
-    if (size === "phone") await click(`[...document.querySelectorAll(".snav-row")].find((b) => b.innerText.includes("${section === "s-people" ? "People" : "Projects"}"))`);
+    if (size === "phone") await click(`[...document.querySelectorAll(".snav-row")].find((b) => b.innerText.includes("${{ "s-people": "People", "s-projects": "Projects", "s-github": "GitHub" }[section]}"))`);
     await shows(text);
     await run(`document.getElementById("${section}")?.scrollIntoView()`);
     try {

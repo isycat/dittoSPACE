@@ -425,6 +425,7 @@ class BacklogService(
         name: String? = null,
         repos: List<String>? = null,
         trackedBranches: List<String>? = null,
+        trackedTags: List<String>? = null,
         prMergeCloses: Boolean? = null,
         private: Boolean? = null,
         icon: String? = null,
@@ -467,6 +468,7 @@ class BacklogService(
                 name = nextName,
                 repos = nextRepos,
                 trackedBranches = trackedBranches?.let(::sanitizeBranches) ?: existing.trackedBranches,
+                trackedTags = trackedTags?.let(::sanitizeTagPatterns) ?: existing.trackedTags,
                 prMergeCloses = prMergeCloses ?: existing.prMergeCloses,
                 private = private ?: existing.private,
                 icon = nextIcon,
@@ -1215,12 +1217,20 @@ class BacklogService(
         /** Not allowed in a branch name (git check-ref-format): blanks, control characters and `~^:?*[\\`. */
         private val BRANCH_RE = Regex("^[^\\s\\u0000-\\u001F\\u007F~^:?*\\[\\\\]{1,200}$")
 
+        private fun isRefName(name: String): Boolean = BRANCH_RE.matches(name) && ".." !in name && name.first() !in "-/"
+
         fun sanitizeBranches(raw: List<String>): List<String> =
             raw.map { it.trim().removePrefix("refs/heads/") }.filter { it.isNotEmpty() }.onEach { name ->
-                if (!BRANCH_RE.matches(name) || ".." in name || name.first() in "-/") {
-                    throw BacklogException("invalid", "\"${name.take(80)}\" is not a branch name. Write one whole name, such as main")
-                }
+                if (!isRefName(name)) throw BacklogException("invalid", "\"${name.take(80)}\" is not a branch name. Write one whole name, such as main")
             }.distinct().also { if (it.size > 50) throw BacklogException("invalid", "at most 50 tracked branches") }
+
+        /** Names of tags, in which `*` stands for any text. Only `*` is refused: GitHub doesn't say whether a build ran on a tag or a branch. */
+        fun sanitizeTagPatterns(raw: List<String>): List<String> =
+            raw.map { it.trim().removePrefix("refs/tags/") }.filter { it.isNotEmpty() }.onEach { name ->
+                if (name.all { it == '*' } || !isRefName(name.replace('*', 'x'))) {
+                    throw BacklogException("invalid", "\"${name.take(80)}\" is not a tag. Write how your release tags start, such as v*")
+                }
+            }.distinct().also { if (it.size > 50) throw BacklogException("invalid", "at most 50 release tags") }
 
         /**
          * Canonical project status presets. Custom values (e.g. "Idea", "Parked", "Retired")

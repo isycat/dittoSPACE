@@ -58,6 +58,7 @@ private data class PatchProjectReq(
     val name: String? = null,
     val repos: List<String>? = null,
     @SerialName("tracked_branches") val trackedBranches: List<String>? = null,
+    @SerialName("tracked_tags") val trackedTags: List<String>? = null,
     @SerialName("pr_merge_closes") val prMergeCloses: Boolean? = null,
     val private: Boolean? = null,
     val icon: String? = null,
@@ -314,7 +315,7 @@ class BacklogRoutes(
                     val scope = id.trim().lowercase().takeIf { it.isNotEmpty() }
                     val wantsVisibility = req.private != null
                     val wantsIcon = req.icon != null || req.iconKind != null || req.iconValue != null
-                    val wantsOther = req.name != null || req.repos != null || req.trackedBranches != null || req.prMergeCloses != null ||
+                    val wantsOther = req.name != null || req.repos != null || req.trackedBranches != null || req.trackedTags != null || req.prMergeCloses != null ||
                         req.status != null || req.customFields != null ||
                         req.description != null || req.tags != null || req.roadmapEnabled != null
                     if (wantsVisibility) {
@@ -342,6 +343,7 @@ class BacklogRoutes(
                             name = req.name,
                             repos = req.repos,
                             trackedBranches = req.trackedBranches,
+                            trackedTags = req.trackedTags,
                             prMergeCloses = req.prMergeCloses,
                             private = req.private,
                             icon = resolvedIcon,

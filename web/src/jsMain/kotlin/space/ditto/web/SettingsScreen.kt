@@ -1033,7 +1033,7 @@ private fun ProjectTagsRow(
                     Input(InputType.Text) {
                         classes("inp", "set-inp", "set-tag-inp")
                         value(draft)
-                        attr("placeholder", if (noun == "repository") "owner/repo" else "Add $noun")
+                        attr("placeholder", when (noun) { "repository" -> "owner/repo"; "release tag" -> "Such as v*"; else -> "Add $noun" })
                         attr("aria-label", "Add $noun for $projectName")
                         attr("autocomplete", "off")
                         if (busy) attr("disabled", "")
@@ -1377,8 +1377,8 @@ private fun Projects(
         }
     }
 
-    suspend fun putBranches(p: ProjectInfo, branches: List<String>) {
-        api("PATCH", "/api/projects/${p.id}", json("tracked_branches" to branches.toTypedArray()))
+    suspend fun putTracked(p: ProjectInfo, field: String, names: List<String>) {
+        api("PATCH", "/api/projects/${p.id}", json(field to names.toTypedArray()))
         Projects.reload()
     }
 
@@ -1394,6 +1394,37 @@ private fun Projects(
                 savingGitHub = savingGitHub - p.id
             }
         }
+    }
+
+    /** The branches or tags of [p] whose failed builds are posted. [field] is what the server calls the list [names] gives. */
+    @Composable
+    fun TrackedRow(p: ProjectInfo, label: String, noun: String, field: String, fixed: String? = null, names: (ProjectInfo) -> List<String>) {
+        ProjectTagsRow(
+            label = label,
+            noun = noun,
+            projectId = "${p.id}/$field",
+            projectName = p.name,
+            tags = names(p),
+            editable = Permissions.can("PROJECTS_WRITE", p.id),
+            busy = p.id in savingGitHub,
+            fixed = fixed,
+            onAdd = { added, revertDraft ->
+                updateGitHub(p, revertDraft) {
+                    putTracked(p, field, names(p) + added)
+                    Ui.toast("Failed builds of ${added.joinToString(", ")} are posted in #${p.id}")
+                }
+            },
+            onRemove = { name ->
+                updateGitHub(p) {
+                    putTracked(p, field, names(p) - name)
+                    onUndo("Removed $name from ${p.name}") {
+                        val now = Projects.byId(p.id)?.let(names).orEmpty()
+                        if (name !in now) putTracked(p, field, now + name)
+                        Ui.toast("Restored $name on ${p.name}")
+                    }
+                }
+            },
+        )
     }
 
     val q = query.trim().lowercase()
@@ -1719,32 +1750,8 @@ private fun Projects(
 
                                 // 4c. What its repositories do here
                                 if (p.repos.isNotEmpty()) {
-                                    ProjectTagsRow(
-                                        label = "Failed build alerts",
-                                        noun = "branch",
-                                        projectId = "${p.id}/branches",
-                                        projectName = p.name,
-                                        tags = p.trackedBranches,
-                                        editable = canWriteProject,
-                                        busy = p.id in savingGitHub,
-                                        fixed = "Default branch",
-                                        onAdd = { added, revertDraft ->
-                                            updateGitHub(p, revertDraft) {
-                                                putBranches(p, p.trackedBranches + added)
-                                                Ui.toast("Failed builds on ${added.joinToString(", ")} are posted in #${p.id}")
-                                            }
-                                        },
-                                        onRemove = { branch ->
-                                            updateGitHub(p) {
-                                                putBranches(p, p.trackedBranches - branch)
-                                                onUndo("Removed $branch from ${p.name}") {
-                                                    val now = Projects.byId(p.id)?.trackedBranches.orEmpty()
-                                                    if (branch !in now) putBranches(p, now + branch)
-                                                    Ui.toast("Restored $branch on ${p.name}")
-                                                }
-                                            }
-                                        },
-                                    )
+                                    TrackedRow(p, "Failed build alerts", "branch", "tracked_branches", fixed = "Default branch") { it.trackedBranches }
+                                    TrackedRow(p, "Failed release alerts", "release tag", "tracked_tags") { it.trackedTags }
                                     E("div", "set-prow") {
                                         E("span", "set-plab") { T("Merged pull request") }
                                         E("div", "set-pval") {
@@ -2226,11 +2233,15 @@ private fun GitHub() {
                             E("span", "pill " + if (g.eventsHook) "ok" else "warn") { T(if (g.eventsHook) "Webhook active" else "Webhook secret unset") }
                         }
                     }
+                    if (!g.eventsApp) E("p", "small mut", "margin:0;padding:0 12px 10px") {
+                        T("Without the GitHub App, only pull requests by a repository's owner link to items and move them. The App lets dittoSPACE check who else has write access.")
+                        if (!canGithubAdmin) T(" A workspace owner can connect it here.")
+                    }
                     if (!g.eventsApp && canGithubAdmin) {
                         E("div", "set-app-foot") {
                             E("button", "btn sm tonal", attrs = mapOf("type" to "button"), onClick = {
                                 kotlinx.browser.window.location.assign(withBasePath("/github/app-manifest/start"))
-                            }) { Icon("add_link"); T("Connect GitHub App") }
+                            }) { Icon("link"); T("Connect GitHub App") }
                         }
                     }
                 }

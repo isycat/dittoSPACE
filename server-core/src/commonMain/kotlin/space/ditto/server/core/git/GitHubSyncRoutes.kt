@@ -26,6 +26,7 @@ import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
@@ -58,8 +59,8 @@ private val RESYNC_WAIT = 45.seconds
  * - Auto-links commits and PRs referencing backlog item IDs (e.g. `DS-21`) onto matching items, and moves the
  *   items as the PR goes on. A PR by somebody who can't write to the repository changes nothing (see [RepoWriters]).
  * - Posts a CI failure alert in the project's chat channel ONLY when the workflow run of a `push` to the default
- *   branch, or to one of the project's tracked branches, fails (ignoring PR checks, manual runs, cancelled runs,
- *   and other branches).
+ *   branch, or to one of the project's tracked branches, fails, or any build of one of its release tags (ignoring
+ *   PR checks, other manual runs, cancelled runs, and other branches).
  */
 class GitHubSyncRoutes(
     private val verifier: SessionVerifier,
@@ -84,6 +85,8 @@ class GitHubSyncRoutes(
     private val writers: RepoWriters = RepoWriters { _, _ -> false },
 ) {
     private val manifest = GitHubAppManifest(http, githubApiBase, nowMillis)
+    /** The failed runs posted last, and how often each was reported. */
+    private val postedRuns = SharedMap<String, Int>()
     private var lastDataPushAt: String = ""
     private var lastEventAt: String = ""
     private var lastEventSummary: String = ""
@@ -587,20 +590,30 @@ class GitHubSyncRoutes(
         val run = payload["workflow_run"]?.jsonObject ?: return
         val conclusion = run["conclusion"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val triggerEvent = run["event"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        // ONLY yell on standard tracked-branch push CI failures — never PRs, manual runs, cancelled runs, or random feature branches.
-        if (conclusion != "failure" || triggerEvent != "push") return
+        // Never for PRs, cancelled runs or other branches. Only a release can also be started by hand or by GitHub's release page.
+        if (conclusion != "failure" || triggerEvent !in TAG_BUILDS) return
 
         val repoObj = payload["repository"]?.jsonObject
         val repoName = repoObj?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
         val defaultBranch = repoObj?.get("default_branch")?.jsonPrimitive?.contentOrNull.orEmpty()
         val branch = run["head_branch"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val projects = backlog?.listProjects().orEmpty().filter { it.hasRepo(repoName) }
+        val pushed = triggerEvent == "push"
         val channels = when {
-            projects.isNotEmpty() -> projects.filter { isTrackedBranch(branch, defaultBranch, it.trackedBranches) }.map { it.id }
-            isTrackedBranch(branch, defaultBranch) -> listOf(repoName.substringAfterLast('/').lowercase())
+            projects.isNotEmpty() -> projects.filter {
+                pushed && isTrackedBranch(branch, defaultBranch, it.trackedBranches) || isTrackedTag(branch, it.trackedTags)
+            }.map { it.id }
+            pushed && isTrackedBranch(branch, defaultBranch) -> listOf(repoName.substringAfterLast('/').lowercase())
             else -> emptyList()
         }
         if (channels.isEmpty()) return
+        // Two Apps or webhooks on one repository both report the run.
+        val runId = run["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (runId.isNotEmpty()) {
+            val attempt = "$repoName/$runId/${run["run_attempt"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            if ((postedRuns.update(attempt) { (it ?: 0) + 1 } ?: 1) > 1) return
+            postedRuns.keys.take((postedRuns.size - 200).coerceAtLeast(0)).forEach { postedRuns.remove(it) }
+        }
 
         val workflowName = run["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "CI" }
         val runUrl = run["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -625,6 +638,8 @@ class GitHubSyncRoutes(
     companion object {
         /** Who moved an item, in its history, and who wrote the post about a failed build. */
         private const val ACTOR = "github"
+        /** What starts the build of a tag. */
+        private val TAG_BUILDS = setOf("push", "release", "workflow_dispatch")
         private val BEFORE_REVIEW = setOf("ready", "in_progress")
         private val BEFORE_DONE = setOf("inbox", "backlog", "ready", "in_progress", "review")
 
@@ -656,6 +671,24 @@ class GitHubSyncRoutes(
             val b = branch.trim()
             if (b.isEmpty()) return false
             return b.equals(defaultBranch.trim().ifEmpty { "main" }, ignoreCase = true) || b in tracked
+        }
+
+        /** Whether [name] fits one of [patterns], in which `*` stands for any text. GitHub calls a tag's name the run's branch. */
+        fun isTrackedTag(name: String, patterns: List<String>): Boolean = patterns.any { fits(name, it) }
+
+        private fun fits(name: String, pattern: String): Boolean {
+            val parts = pattern.split('*')
+            if (parts.size == 1) return name == pattern
+            if (name.length < parts.first().length + parts.last().length) return false
+            if (!name.startsWith(parts.first()) || !name.endsWith(parts.last())) return false
+            var at = parts.first().length
+            val end = name.length - parts.last().length
+            for (part in parts.subList(1, parts.size - 1)) {
+                val found = name.indexOf(part, at)
+                if (found < 0 || found + part.length > end) return false
+                at = found + part.length
+            }
+            return true
         }
 
         private fun ProjectDto.hasRepo(repo: String): Boolean = repo.isNotBlank() && repos.any { it.equals(repo, ignoreCase = true) }

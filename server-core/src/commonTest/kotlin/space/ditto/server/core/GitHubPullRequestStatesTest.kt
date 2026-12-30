@@ -171,7 +171,11 @@ class GitHubPullRequestStatesTest {
         val before = asked.size
         for (login in listOf("", "../../x", "a/b", "a?b")) assertFalse(writers.canWrite(repo, login), login)
         assertEquals(before, asked.size)
-        assertFalse(GitHubRepoWriters(http) { null }.canWrite(repo, "writer"), "no App")
+        val noApp = GitHubRepoWriters(http) { null }
+        assertFalse(noApp.canWrite(repo, "writer"), "no App")
+        assertTrue(noApp.canWrite("Alex/cad", "alex"), "the owner")
+        assertFalse(noApp.canWrite("alex-2/cad", "alex"))
+        assertEquals(before, asked.size)
     }
 
     @Test
@@ -199,9 +203,9 @@ class GitHubPullRequestStatesTest {
         for (p in listOf("cad", "cam")) chat.createChannel(p, project = p, actorRole = "owner")
         backlog.updateProject("cad", trackedBranches = listOf("refs/heads/dev", " release/2 ", "dev"))
         assertEquals(listOf("dev", "release/2"), backlog.listProjects().first { it.id == "cad" }.trackedBranches)
-        suspend fun fails(branch: String, event: String = "push", conclusion: String = "failure") = send(
+        suspend fun fails(branch: String, event: String = "push", conclusion: String = "failure", more: String = "") = send(
             "workflow_run",
-            """{"action":"completed","repository":{"full_name":"$repo","default_branch":"main"},"workflow_run":{"name":"CI","event":"$event","conclusion":"$conclusion","head_branch":"$branch"}}""",
+            """{"action":"completed","repository":{"full_name":"$repo","default_branch":"main"},"workflow_run":{"name":"CI","event":"$event","conclusion":"$conclusion","head_branch":"$branch"$more}}""",
         )
         suspend fun posts(channel: String) = chat.readMessages(channel, "remy", actorRole = "owner").messages.size
         fails("dev")
@@ -213,6 +217,34 @@ class GitHubPullRequestStatesTest {
         assertEquals(2 to 0, posts("cad") to posts("cam"))
         fails("main")
         assertEquals(3 to 1, posts("cad") to posts("cam"))
+
+        fails("v1.0")
+        assertEquals(3 to 1, posts("cad") to posts("cam"), "no tag is tracked yet")
+        backlog.updateProject("cam", trackedTags = listOf("refs/tags/v*", "nightly"))
+        for (start in listOf("push", "release", "workflow_dispatch")) fails("v1.0", event = start)
+        fails("nightly")
+        assertEquals(3 to 5, posts("cad") to posts("cam"))
+        fails("v1.0", event = "pull_request")
+        fails("v1.0", conclusion = "cancelled")
+        fails("nightly-2")
+        fails("main", event = "workflow_dispatch")
+        assertEquals(3 to 5, posts("cad") to posts("cam"))
+
+        repeat(2) { fails("nightly", more = ""","id":7,"run_attempt":1""") }
+        assertEquals(3 to 6, posts("cad") to posts("cam"), "one run, reported twice")
+        fails("nightly", more = ""","id":7,"run_attempt":2""")
+        assertEquals(3 to 7, posts("cad") to posts("cam"))
+    }
+
+    @Test
+    fun aStarInATagStandsForAnyText() {
+        fun fits(name: String, pattern: String) = GitHubSyncRoutes.isTrackedTag(name, listOf(pattern))
+        for ((name, pattern) in listOf("v1" to "v*", "v" to "v*", "app-1.0-rc1" to "app-*-rc*", "1.0-final" to "*-final", "a.b" to "a.b")) {
+            assertTrue(fits(name, pattern), "$name $pattern")
+        }
+        for ((name, pattern) in listOf("dev" to "v*", "app-rc1" to "app-*-rc*", "aba" to "ab*ba", "axb" to "a.b", "V1" to "v*")) {
+            assertFalse(fits(name, pattern), "$name $pattern")
+        }
     }
 
     @Test
@@ -221,14 +253,17 @@ class GitHubPullRequestStatesTest {
         for (bad in listOf("two words", "a..b", "-x", "/x", "a*", "a\\b")) {
             assertFailsWith<BacklogException>(bad) { backlog.updateProject("cad", trackedBranches = listOf(bad)) }
         }
-        val p = backlog.updateProject("cad", trackedBranches = listOf("dev", "release/2"), prMergeCloses = true)
+        for (bad in listOf("*", "**", "a b", "-v*", "v?", "v..*")) {
+            assertFailsWith<BacklogException>(bad) { backlog.updateProject("cad", trackedTags = listOf(bad)) }
+        }
+        val p = backlog.updateProject("cad", trackedBranches = listOf("dev", "release/2"), trackedTags = listOf("v*", "*-final"), prMergeCloses = true)
         fun read(yaml: String) = GitHubBacklogStore.parseProjectsYaml(yaml).single().dto
         val written = GitHubBacklogStore.upsertProjectInYaml("", p)
         assertEquals(p, read(written))
-        val off = p.copy(trackedBranches = emptyList(), prMergeCloses = false)
+        val off = p.copy(trackedBranches = emptyList(), trackedTags = emptyList(), prMergeCloses = false)
         assertEquals(off, read(GitHubBacklogStore.upsertProjectInYaml(written, off)))
         assertEquals(p, read(GitHubBacklogStore.upsertProjectInYaml(GitHubBacklogStore.upsertProjectInYaml(written, off), p)))
-        val byHand = "projects:\n  - key: CAD\n    id: cad\n    name: cad\n    tracked_branches:\n      - dev\n      - release/2\n    repos: [$repo]\n    pr_merge_closes: true\n"
+        val byHand = "projects:\n  - key: CAD\n    id: cad\n    name: cad\n    tracked_branches:\n      - dev\n      - release/2\n    tracked_tags:\n      - v*\n      - '*-final'\n    repos: [$repo]\n    pr_merge_closes: true\n"
         assertEquals(p, read(byHand))
         assertEquals(off, read(GitHubBacklogStore.upsertProjectInYaml(byHand, off)))
     }
