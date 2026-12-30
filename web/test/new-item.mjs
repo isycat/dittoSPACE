@@ -75,7 +75,7 @@ for (const [screen, size] of Object.entries(SCREENS)) for (const { page: [path, 
     if (full !== `/p/${home}/items/CAD-146`) problems.push(`the full page is ${full}`);
     if (pictures) await sleep(400); // the dialog's motion
     await picture(`created-${path.replace(/\W+/g, "-")}${other ? "-other" : ""}`);
-    await click('.itemmodal [title^="Close"]');
+    await click('.itemmodal [aria-label="Close"]');
     await until(`closing does not lead back to ${before}`, `!document.querySelector(".itemmodal") && location.pathname + location.search === ${JSON.stringify(before)}`);
   });
   failed ||= problems.length > 0;

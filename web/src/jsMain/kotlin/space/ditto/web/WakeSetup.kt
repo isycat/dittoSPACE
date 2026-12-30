@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tipAttrs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,7 +106,7 @@ fun WakeSetupDialog(onSaved: () -> Unit) {
     E("div", "itemmodal dsdlg wakesetup", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Wake routine for ${WakeSetup.label}")) {
         E("div", "imbar") {
             E("h3") { T("Wake routine: ${WakeSetup.label}") }
-            E("button", "ib end", title = "Close  Esc", onClick = { close() }) { Icon("close") }
+            E("button", "ib end", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { close() }) { Icon("close") }
         }
         E("div", "imbody col") {
             E("ol", "howsteps") {

@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
@@ -467,7 +468,7 @@ private fun Composer(me: String?, inModal: Boolean = false, onSend: (String) -> 
                         attr("disabled", "")
                         attr("title", disReason)
                     } else {
-                        attr("title", "Post comment  Ctrl+Enter")
+                        tip("Post comment", "Ctrl", "Enter")
                     }
                     onClick { onSend(text.trim()); text = "" }
                 }) { Text("Comment") }
@@ -746,7 +747,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
             Div({ classes("row", "wrap") }) {
                 // Raw markdown for robots and agents (spec §11).
                 A(withBasePath("/items/${item.id}.md"), { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
-                Button({ classes("btn", "sm", "txt"); attr("title", "Copy item link  Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
+                Button({ classes("btn", "sm", "txt"); tip("Copy item link", "Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
                 if (canDelete) Button({
                     classes("btn", "sm", "txt")
                     style { property("color", "var(--err)") }

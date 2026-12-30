@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tipAttrs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +36,7 @@ fun ItemModal(s: SessionState.Member) {
         E("div", "imbar") {
             E("span", "key") { T(id) }
             E("a", "btn sm tonal end", href = Route.Item(id).path, title = "Open full page") { Icon("open_in_full"); T("Open full page") }
-            E("button", "ib", title = "Close  Esc", onClick = { Ui.closeItem() }) { Icon("close") }
+            E("button", "ib", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { Ui.closeItem() }) { Icon("close") }
         }
         E("div", "imbody") { ItemScreen(id, s, inModal = true) }
     }

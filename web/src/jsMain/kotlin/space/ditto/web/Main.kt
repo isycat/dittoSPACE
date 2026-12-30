@@ -29,6 +29,7 @@ fun main() {
     space.ditto.web.ui.LongPress.install()
     space.ditto.web.ui.MenuSwitch.install()
     space.ditto.web.ui.PressArea.install()
+    space.ditto.web.ui.Tooltips.install()
 }
 
 @Composable

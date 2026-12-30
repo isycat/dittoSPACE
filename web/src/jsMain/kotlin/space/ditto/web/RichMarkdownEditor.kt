@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -1138,47 +1139,47 @@ fun RichMarkdownEditor(
     }) {
         if (!message) Div({ classes("rme-bar") }) {
             Div({ classes("rme-tools"); attr("role", "toolbar"); attr("aria-label", "Formatting") }) {
-                RmeToolBtn("Bold (Ctrl+B)", "Bold", {
+                RmeToolBtn("Bold", listOf("Ctrl", "B"), {
                     if (mode == RichEditorMode.Rich) execCmd("bold") else sourceToggleInlineWrap("**", "bold")
                 }) {
                     Span({ classes("rme-glyph", "b") }) { Text("B") }
                 }
-                RmeToolBtn("Italic (Ctrl+I)", "Italic", {
+                RmeToolBtn("Italic", listOf("Ctrl", "I"), {
                     if (mode == RichEditorMode.Rich) execCmd("italic") else sourceToggleInlineWrap("*", "italic")
                 }) {
                     Span({ classes("rme-glyph", "i") }) { Text("I") }
                 }
-                RmeToolBtn("Strikethrough (Ctrl+Shift+X)", "Strikethrough", {
+                RmeToolBtn("Strikethrough", listOf("Ctrl", "Shift", "X"), {
                     if (mode == RichEditorMode.Rich) execCmd("strikeThrough") else sourceToggleInlineWrap("~~", "text")
                 }) {
                     Span({ classes("rme-glyph", "s") }) { Text("S") }
                 }
-                RmeToolBtn("Inline code (Ctrl+E)", "Inline code", {
+                RmeToolBtn("Inline code", listOf("Ctrl", "E"), {
                     if (mode == RichEditorMode.Rich) toggleInlineCode() else sourceToggleCode()
                 }) {
                     Icon("code", "s")
                 }
                 Span({ classes("rme-sep"); attr("aria-hidden", "true") })
-                RmeToolBtn("Heading", "Heading", {
+                RmeToolBtn("Heading", emptyList(), {
                     if (mode == RichEditorMode.Rich) toggleHeading() else sourceToggleLinePrefix("# ", SOURCE_HEADING_RE)
                 }) {
                     Span({ classes("rme-glyph", "h") }) { Text("H") }
                 }
-                RmeToolBtn("Bullet list", "Bullet list", {
+                RmeToolBtn("Bullet list", emptyList(), {
                     if (mode == RichEditorMode.Rich) execCmd("insertUnorderedList") else sourceToggleLinePrefix("- ", SOURCE_BULLET_RE)
                 }) {
                     Icon("list", "s")
                 }
-                RmeToolBtn("Quote", "Quote", {
+                RmeToolBtn("Quote", emptyList(), {
                     if (mode == RichEditorMode.Rich) toggleQuote() else sourceToggleLinePrefix("> ", SOURCE_QUOTE_RE)
                 }) {
                     Icon("format_quote", "s")
                 }
-                RmeToolBtn("Link (Ctrl+K)", "Insert link", { openLinkBar() }) {
+                RmeToolBtn("Insert link", listOf("Ctrl", "K"), { openLinkBar() }) {
                     Icon("link", "s")
                 }
                 if (allowImages) {
-                    RmeToolBtn("Attach image", "Attach image", { pickImageFile() }) {
+                    RmeToolBtn("Attach image", emptyList(), { pickImageFile() }) {
                         Icon("add_photo_alternate", "s")
                     }
                 }
@@ -1392,16 +1393,16 @@ fun RichMarkdownEditor(
 
 @Composable
 private fun RmeToolBtn(
-    tooltip: String,
-    ariaLabel: String,
+    label: String,
+    keys: List<String>,
     onAction: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     Button({
         type(ButtonType.Button)
         classes("rme-tb")
-        attr("title", tooltip)
-        attr("aria-label", ariaLabel)
+        tip(label, *keys.toTypedArray())
+        attr("aria-label", label)
         onMouseDown { e -> e.preventDefault() } // keep editor focus and selection intact
         onClick { onAction() }
     }) { content() }

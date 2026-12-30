@@ -1009,10 +1009,10 @@ object DirectoryPickerDialog {
         val canBack = backStack.isNotEmpty()
         val canFwd = forwardStack.isNotEmpty()
         val canUp = DirectoryPickerModel.parentOf(currentDir) != null
-        toolIcon(c.s(12), "fp:back", MaterialIcons.ARROW_BACK, canBack, "Back (Alt+Left)", "No previous folder") {
+        toolIcon(c.s(12), "fp:back", MaterialIcons.ARROW_BACK, canBack, "Back", "No previous folder") {
             goBack()
         }
-        toolIcon(c.s(12 + TOOL_BTN_STEP_DP), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd, "Forward (Alt+Right)", "No next folder") {
+        toolIcon(c.s(12 + TOOL_BTN_STEP_DP), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd, "Forward", "No next folder") {
             goForward()
         }
         toolIcon(c.s(12 + 2 * TOOL_BTN_STEP_DP), "fp:up", MaterialIcons.ARROW_UPWARD, canUp, "Up (Backspace)", "Already at drive root") {

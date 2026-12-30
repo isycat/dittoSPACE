@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tipAttrs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -109,7 +110,7 @@ private fun DialogBody(s: Dlg.Spec) {
     }) {
         E("div", "imbar") {
             E("h3") { T(s.title) }
-            E("button", "ib end", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { if (!busy) Dlg.cur = null }) { Icon("close") }
+            E("button", "ib end", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { if (!busy) Dlg.cur = null }) { Icon("close") }
         }
         E("div", "imbody col") {
             s.body?.let { E("p", "mut") { T(it) } }
@@ -225,7 +226,7 @@ fun DiscardConfirmDialog(open: Boolean, onContinue: () -> Unit, onDiscard: () ->
     }) {
         E("div", "imbar") {
             E("h3") { T("Discard changes?") }
-            E("button", "ib end", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { onContinue() }) { Icon("close") }
+            E("button", "ib end", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { onContinue() }) { Icon("close") }
         }
         E("div", "imbody col") {
             E("p", "mut") { T("Keep editing, or discard what you entered?") }

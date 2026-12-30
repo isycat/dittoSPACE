@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -202,7 +203,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             A(Route.Later("overview").path, { classes("wordmark", "brand", "hide-c") }) { Text("ditto"); B { Text("SPACE") } }
             TopLeft(route)
             Div({
-                classes("searchbar"); attr("role", "search"); attr("tabindex", "0"); attr("title", "Search and commands (Ctrl+Space)")
+                classes("searchbar"); attr("role", "search"); attr("tabindex", "0"); attr("aria-label", "Search and commands"); tip("Search and commands", "Ctrl", "Space")
                 onClick { Ui.palette = true }
                 onKeyDown { if (it.key == "Enter" || it.key == " ") { it.preventDefault(); Ui.palette = true } }
             }) {
@@ -218,7 +219,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                         attr("aria-disabled", "true")
                         attr("title", "Create a project first")
                     } else {
-                        attr("title", "New item  C")
+                        tip("New item", "C")
                     }
                     attr("aria-label", "New item")
                     onClick { if (!noProjects) newItem() }
@@ -305,7 +306,7 @@ private fun DestLink(d: Dest, active: Boolean, extra: String = "", disabled: Boo
         return
     }
     A(d.route.path, {
-        classes("dest"); if (extra.isNotEmpty()) classes(extra); if (active) attr("aria-current", "page"); attr("title", if (d.key != null) "${d.label}  ${d.key}" else d.label)
+        classes("dest"); if (extra.isNotEmpty()) classes(extra); if (active) attr("aria-current", "page"); tip(d.label, *d.key?.split(" ")?.toTypedArray().orEmpty(), side = "right")
         // On a phone, tapping Chat while a channel is open shows the channel list (the stream only fits one pane).
         if (active && d.route == Route.Later("chat")) onClick { ChatUi.rooms = true }
     }) {
@@ -407,7 +408,7 @@ private fun TopLeft(route: Route) {
     }
     when (route) {
         is Route.Item -> Div({ classes("row", "itempath") }) {
-            A(Route.Backlog.path, { classes("ib"); attr("title", "Back  Backspace"); attr("aria-label", "Back") }) { Icon("arrow_back") }
+            A(Route.Backlog.path, { classes("ib"); tip("Back", "Backspace"); attr("aria-label", "Back") }) { Icon("arrow_back") }
             A(Route.Backlog.path, { classes("row", "itemproj") }) {
                 ProjectMark(); ProjectWordmark(Config.projectName)
             }

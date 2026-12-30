@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tipAttrs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -196,7 +197,7 @@ fun ProfileDialog(s: SessionState.Member) {
     }) {
         E("div", "imbar") {
             E("h3") { T("Edit profile") }
-            E("button", "ib end", title = "Close  Esc", onClick = { Profile.open = false }) { Icon("close") }
+            E("button", "ib end", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { Profile.open = false }) { Icon("close") }
         }
         E("div", "imbody col") {
             E("div", "row", "gap:16px") {

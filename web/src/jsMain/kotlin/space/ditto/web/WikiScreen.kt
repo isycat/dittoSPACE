@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tipAttrs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -497,7 +498,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean, canMove: Bool
             E("div", "row wrap", "gap:8px;align-items:flex-start") {
                 E("h1", "wtitle grow") { if (p.path.isEmpty() && p.title == "Home") SpaceName(sp, p.space) else T(p.title) }
                 E("div", "row", "gap:4px") {
-                    if (canWrite) E("button", "btn tonal", title = "Edit  E", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T("Edit") }
+                    if (canWrite) E("button", "btn tonal", attrs = tipAttrs("Edit", "E"), onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T("Edit") }
                     E("button", "ib", title = "History", attrs = mapOf("aria-pressed" to WikiUi.history.toString()), onClick = { WikiUi.history = !WikiUi.history }) { Icon("history") }
                     Button({ classes("ib"); attr("title", "More"); attr("aria-haspopup", "menu"); onClick { e ->
                         openMenu(e.nativeEvent, buildList {
@@ -739,7 +740,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                 onInput { title = it.value }
             }
             E("button", "btn txt", onClick = { WikiUi.editing = false; WikiUi.draftTitle = null }) { T("Cancel") }
-            E("button", "btn" + if (busy) " dis" else "", title = "Save  Ctrl+S", onClick = { save() }) { Icon("check"); T(if (busy) "Saving…" else if (creating) "Create page" else "Save") }
+            E("button", "btn" + if (busy) " dis" else "", attrs = tipAttrs("Save", "Ctrl", "S"), onClick = { save() }) { Icon("check"); T(if (busy) "Saving…" else if (creating) "Create page" else "Save") }
         }
         E("div", "row wrap", "gap:8px;margin-bottom:12px") {
             E("div", "seg sm", attrs = mapOf("role" to "radiogroup", "aria-label" to "Type")) {

@@ -1,5 +1,7 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tipAttrs
+import space.ditto.web.ui.tip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -131,7 +133,7 @@ fun Palette(board: BoardState) {
                     }
                     ref { el -> el.focus(); onDispose { } }
                 }
-                Button({ classes("ib", "only-c"); attr("title", "Close  Esc"); attr("aria-label", "Close"); onClick { Ui.palette = false } }) { Icon("close") }
+                Button({ classes("ib", "only-c"); tip("Close", "Esc"); attr("aria-label", "Close"); onClick { Ui.palette = false } }) { Icon("close") }
             }
             Div({ classes("cmdk-list"); id("cmdk-list"); attr("role", "listbox") }) {
                 shown.forEachIndexed { i, c ->
@@ -202,7 +204,7 @@ fun KeysSheet() {
     }) {
         E("div", "imbar") {
             E("h3") { T("Keyboard shortcuts") }
-            E("button", "ib end", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.keys = false }) { Icon("close") }
+            E("button", "ib end", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { Ui.keys = false }) { Icon("close") }
         }
         E("div", "imbody col dlgkeys") {
             Hotkeys.cheat().forEach { (group, entries) ->

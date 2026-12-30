@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.tipAttrs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -159,7 +160,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     }
                     ref { it.focus(); onDispose { } }
                 }
-                E("button", "ib", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.newItem = false }) { Icon("close") }
+                E("button", "ib", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { Ui.newItem = false }) { Icon("close") }
             }
             E("div", "newitem-body col") {
                 RichMarkdownEditor(

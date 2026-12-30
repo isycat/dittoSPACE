@@ -257,7 +257,7 @@ class BehaviourCheckTest {
             DirectoryPickerDialog.navigateForTest(subTarget)
             assertEquals(subTarget, DirectoryPickerDialog.currentDirForTest())
             DirectoryPickerDialog.refreshHitsForTest()
-            assertEquals("Back (Alt+Left)", DirectoryPickerDialog.hitTipForTest("fp:back"))
+            assertEquals("Back", DirectoryPickerDialog.hitTipForTest("fp:back"))
 
             // Focus path edit, then press toolbar Back button (reproduces Line 39's focus trap!)
             val pathEdit = assertNotNull(DirectoryPickerDialog.editPathForTest())

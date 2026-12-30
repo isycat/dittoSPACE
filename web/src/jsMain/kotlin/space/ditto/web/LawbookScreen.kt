@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.Kbd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,7 +109,8 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
             }
             E("div", "row lawbar") {
                 E("span", "small " + if (bytes > MAX_BYTES) "err" else "faint") {
-                    T(if (bytes > MAX_BYTES) "Too long: ${bytes / 1024} KB of 16 KB" else "Ctrl+Enter saves.")
+                    if (bytes > MAX_BYTES) T("Too long: ${bytes / 1024} KB of 16 KB")
+                    else { E("span", "kbds") { Kbd("Ctrl", "Enter") }; T(" saves.") }
                 }
                 E("span", "grow")
                 E("button", "btn out", onClick = { if (!saving) editing = false }) { T("Cancel") }

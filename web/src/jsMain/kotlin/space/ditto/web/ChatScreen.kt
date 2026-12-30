@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.Kbd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -506,7 +507,7 @@ private fun EditBox(src: ChatSource, ch: ChatChannel, m: ChatMessage) {
         )
         err?.let { E("div", "small", "color:var(--err)", attrs = mapOf("role" to "alert")) { T(it) } }
         E("div", "row small", "gap:8px") {
-            E("span", "mut") { T("Enter to save · Esc to cancel") }
+            E("span", "mut") { Kbd("Enter"); T(" to save · "); Kbd("Esc"); T(" to cancel") }
             E("button", "btn sm txt end", onClick = { ChatUi.editing = null }) { T("Cancel") }
             E("button", "btn sm", onClick = { save() }) { T(if (busy) "Saving…" else "Save") }
         }
