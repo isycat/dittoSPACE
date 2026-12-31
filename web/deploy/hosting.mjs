@@ -150,6 +150,8 @@ const version = await call("POST", `sites/${SITE}/versions`, {
     rewrites: [
       // /oauth, /.well-known and /mcp: MCP connect and sign-in on this domain, so the approve page sees __session.
       ...["/api/**", "/companion/**", "/events/**", "/github/**", "/img/**", "/items/**", "/pair", "/pair/**", "/oauth/**", "/.well-known/**", "/mcp", "/mcp/**", "/public", "/public/**", "/public-preview/**"].map((glob) => ({ glob, run: RUN })),
+      // The website's files are at the top only. With a second address, the server sends pages under /space to the main one.
+      ...(main ? ["/space", "/space/**"].map((glob) => ({ glob, run: RUN })) : []),
       { glob: "**", path: "/index.html" },
     ],
   },
