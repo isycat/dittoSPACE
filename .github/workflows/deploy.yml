@@ -52,14 +52,14 @@ jobs:
       - name: What main has built already
         id: main
         if: steps.skip.outputs.redundant != 'true'
-        uses: isycat/ditto-ci/main-build@3064bb752efbf2c3a0ec4c1c6517db488ee39ec2
+        uses: isycat/ditto-ci/main-build@2f95f99e72282dbbc3d5c47c74e7f76114115d72
         with:
           workflow: deploy.yml
           artifact: package
           path: build/deploy
       - name: And its website
         if: steps.main.outputs.found
-        uses: isycat/ditto-ci/main-build@3064bb752efbf2c3a0ec4c1c6517db488ee39ec2
+        uses: isycat/ditto-ci/main-build@2f95f99e72282dbbc3d5c47c74e7f76114115d72
         with:
           workflow: deploy.yml
           artifact: web-dist
