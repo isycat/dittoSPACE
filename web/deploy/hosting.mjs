@@ -10,9 +10,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { loadSettings } from "../../deploy/common.mjs";
+import { loadSettings, mainAddress } from "../../deploy/common.mjs";
 
-const { path: settingsFile, values: settings, need } = loadSettings(process.argv[2]);
+const loaded = loadSettings(process.argv[2]);
+const { path: settingsFile, values: settings, need } = loaded;
 // Search engines and other crawlers are kept away unless deploy.yaml says search_engines: true (server: DS_SEARCH_ENGINES).
 const searchEngines = (settings.search_engines || "false").toLowerCase();
 if (!["true", "false"].includes(searchEngines)) throw new Error(`search_engines must be true or false in ${settingsFile}`);
@@ -43,12 +44,16 @@ const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/
 const signInDomains = (settings.sign_in_domains || "").split(/[\s,;]+/).filter(Boolean);
 for (const d of signInDomains) if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)) throw new Error(`sign_in_domains in ${settingsFile}: "${d}" is not a plain domain such as space.example.com`);
 
+// Pages at an old address lead to the main one (MainAddress.kt). The preview stays where it is.
+const main = preview ? null : mainAddress(loaded);
+
 // Same shape as the config.js the server serves (server-core).
 const config = {
   firebase: { apiKey: app.apiKey, authDomain: app.authDomain, projectId: app.projectId },
   database: need("firestore_db"), providers: (settings.auth_providers || "google").split(/[\s,;]+/).filter(Boolean),
   project: need("default_project"), projectName: need("default_project_name"), privacy: !!settings.privacy_contact,
   ...(signInDomains.length ? { authDomains: signInDomains } : {}),
+  ...(main ? { mainUrl: main.url, oldHosts: main.hosts, backendOrigin: main.programs } : {}),
 };
 const files = new Map(); // path -> gzipped content
 for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {

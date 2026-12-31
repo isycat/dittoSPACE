@@ -126,6 +126,7 @@ class McpHandler(
     private val wiki: WikiService? = null,
     private val imageStore: ImageStore? = null,
     private val publicOrigin: String = "",
+    private val webOrigin: String = publicOrigin,
     private val http: HttpClient? = null,
     private val firestore: DocumentStore? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
@@ -935,7 +936,7 @@ class McpHandler(
         }
         val sent = version.isNotEmpty() && target.isNotEmpty()
         if (sent && ClaudeWakeSetup.isCurrent(rec) && coordinators.wakeTaskOf(rec).refused) coordinators.retryRefused(rec.id)
-        val setup = ClaudeWakeSetup.next(rec, coordinators.wakeTaskOf(rec), publicOrigin, sent) +
+        val setup = ClaudeWakeSetup.next(rec, coordinators.wakeTaskOf(rec), webOrigin, sent) +
             if (rec.addressId.startsWith(CLAUDE_PROJECT)) "" else "\nALSO: your address is \"${rec.addressId}\". Send address.id with the " +
                 "next register: your claude.ai project's id, which starts with $CLAUDE_PROJECT (get_trigger shows it as hearth_channel_id)."
         if (ClaudeWakeSetup.isCurrent(rec) && !ClaudeWakeSetup.isCurrent(base)) coordinators.rollOutPrompt()

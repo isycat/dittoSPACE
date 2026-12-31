@@ -22,6 +22,22 @@ export function loadSettings(file) {
   return { path, values, need };
 }
 
+/**
+ * The address people use (`main_url`), when programs keep another (`public_url`). Null when there is just one.
+ * `hosts` are the old ones: `public_url`, and those of the Hosting site itself.
+ */
+export function mainAddress({ values, need, path }) {
+  const url = (values.main_url ?? "").replace(/\/+$/, "");
+  if (!url) return null;
+  if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+(\/space)?$/.test(url)) throw new Error(`main_url in ${path} must look like https://example.com or https://example.com/space`);
+  const programs = need("public_url").replace(/\/+$/, "");
+  if (url === programs) return null;
+  const site = values.hosting_site;
+  const hosts = [programs, values.web_url, ...(site ? [`https://${site}.web.app`, `https://${site}.firebaseapp.com`] : [])]
+    .filter((u) => u && URL.canParse(u)).map((u) => new URL(u).host);
+  return { url, programs, hosts: [...new Set(hosts)].filter((h) => h !== new URL(url).host) };
+}
+
 /** In GitHub Actions, replaces these values with *** in the job's log, which anyone can read in a public repository. */
 export function hideInLog(...values) {
   if (process.env.GITHUB_ACTIONS !== "true") return;

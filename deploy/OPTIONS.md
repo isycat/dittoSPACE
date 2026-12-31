@@ -44,6 +44,20 @@ needs Firebase Hosting (see "Your own domain"). Keep to this order, or sign-in s
 
 If another service passes a second address on to the website, list both. It must pass on `/__/auth/` as well, without a redirect.
 
+## A second address
+
+People can use the website at another address than programs do, also under `/space` on a site you already have. Pages opened
+at `public_url` then lead to the same page there, and links in wakes, feedback and GitHub's setup use it. MCP, the companion and
+webhooks stay at `public_url`, because many programs don't follow a redirect or lose their sign-in on it.
+
+1. Make the new address pass everything on to the server: `/` or `/space/**`, and `/__/auth/**` from Firebase.
+2. Do "Sign in on your own address" for it, and check that you can sign in there.
+3. Set `main_url`, such as `https://example.com/space`, in `terraform.tfvars` and run `tofu apply`. With a `deploy.yaml`, set
+   `main_url` and `public_url` there as well and deploy.
+
+Everybody signs in once more, because a browser keeps sign-ins per address. To go back, empty `main_url` and deploy again.
+Browsers don't remember the redirect; a page of the public site can keep it for five minutes.
+
 ## Build the image yourself
 
 ```bash

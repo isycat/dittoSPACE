@@ -115,7 +115,8 @@ class CoreRuntime(
         phaseTimeRoutes.install(routing)
         // A server on somebody's own computer has no strangers to show anything to.
         if (!config.localhostOnly) {
-            PublicRoutes(PublicSite(backlog, roadmap, wiki, accessControl, publicOrigin), verifier, accessControl, backlog, imageStore, outsideLimits, privacy = publicPrivacy).install(routing)
+            val site = PublicSite(backlog, roadmap, wiki, accessControl, config.mainAddress?.url ?: publicOrigin, config.mainAddress?.programs)
+            PublicRoutes(site, verifier, accessControl, backlog, imageStore, outsideLimits, privacy = publicPrivacy).install(routing)
         }
     }
 
@@ -139,6 +140,8 @@ class CoreRuntime(
             val webDir = env("DS_WEB_DIR").ifBlank { null }
             val publicUrl = env("DS_PUBLIC_URL").trimEnd('/')
             val signInDomains = env("DS_SIGN_IN_DOMAINS").split(Regex("[,;\\s]+")).filter { it.isNotEmpty() }
+            val mainAddress = MainAddress.of(env("DS_MAIN_URL"), publicUrl)
+            val webUrl = mainAddress?.url ?: publicUrl // for people; publicUrl is for programs
             val firebaseProject = env("DS_FIREBASE_PROJECT_ID", env("DS_FIREBASE_PROJECT", env("DS_FIRESTORE_PROJECT", env("GOOGLE_CLOUD_PROJECT"))))
             val firestoreProject = env("DS_FIRESTORE_PROJECT", firebaseProject)
             val firebaseApiKey = env("DS_FIREBASE_API_KEY")
@@ -342,6 +345,7 @@ class CoreRuntime(
                 version = env("DS_VERSION", defaultVersion),
                 webDir = webDir,
                 searchEngines = envFlag("DS_SEARCH_ENGINES"),
+                mainAddress = mainAddress,
                 clientConfig = ClientConfig(
                     projectId = firebaseProject,
                     apiKey = firebaseApiKey,
@@ -356,6 +360,7 @@ class CoreRuntime(
                     boardName = env("DS_BOARD_NAME"),
                     privacy = privacyContact.isNotEmpty(),
                     openSignIn = accessControl::isSignInOpen,
+                    mainAddress = mainAddress,
                 ),
             )
 
@@ -376,10 +381,10 @@ class CoreRuntime(
                 backlog = backlogService,
                 imageStore = imageStore,
                 accessControl = accessControl,
-                publicOrigin = publicUrl,
+                publicOrigin = webUrl,
                 limits = outsideLimits,
                 // This installation's own addresses, and the ones that were added.
-                sites = FeedbackSites(listOf(publicUrl) + signInDomains + env("DS_FEEDBACK_SITES").split(Regex("[,;\\s]+"))),
+                sites = FeedbackSites(listOf(publicUrl, webUrl) + signInDomains + env("DS_FEEDBACK_SITES").split(Regex("[,;\\s]+"))),
             )
             val eventsAppSecret = env("DS_EVENTS_APP_SECRET")
             val eventsAppStore = if (eventsAppSecret.isNotBlank()) {
@@ -398,6 +403,7 @@ class CoreRuntime(
                 dataAppConfigured = ghClient != null && dataAppStore == null,
                 eventsAppConfigured = coreSecrets != null && coreSecrets.eventsAppId > 0L && coreSecrets.eventsAppKeyPem.isNotBlank(),
                 publicOrigin = publicUrl,
+                webOrigin = webUrl,
                 onResync = { projectFilter ->
                     val wiki = runCatching { (wikiStore as? GitHubWikiStore)?.reload() }
                     val report = (backlogStore as? GitHubBacklogStore)?.resyncAll(projectFilter) ?: ResyncReport()
@@ -425,6 +431,7 @@ class CoreRuntime(
                     gh = ghClient,
                     dataRepo = ghRepo,
                     publicOrigin = publicUrl,
+                    webOrigin = webUrl,
                     firstOwner = firstOwner,
                 )
             } else {

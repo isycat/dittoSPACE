@@ -97,6 +97,7 @@ fun main() {
         imageStore = runtime.imageStore,
         overview = runtime.overviewRoutes,
         publicOrigin = publicOrigin,
+        webOrigin = cfg.mainAddress?.url ?: publicOrigin,
         selfOrigin = publicUrl,
         github = runtime.githubClient,
         firestore = runtime.firestoreClient,

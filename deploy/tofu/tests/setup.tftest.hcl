@@ -158,6 +158,14 @@ run "own_domain_and_sign_in" {
     hosting_site    = "my-site"
     sign_in_domains = ["dittospace.example.com", "example.com"]
     feedback_sites  = ["example.org"]
+    main_url        = "https://example.com/space/"
+  }
+
+  assert {
+    condition = { for e in google_cloud_run_v2_service.server.template[0].containers[0].env : e.name => e.value if contains(["DS_PUBLIC_URL", "DS_MAIN_URL"], e.name) } == {
+      DS_PUBLIC_URL = "https://dittospace.example.com", DS_MAIN_URL = "https://example.com/space"
+    }
+    error_message = "programs and people each have their address"
   }
 
   assert {

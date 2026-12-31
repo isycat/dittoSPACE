@@ -17,6 +17,7 @@ import space.ditto.core.ProjectDto
 import space.ditto.server.core.OutsideLimits
 import space.ditto.server.core.OutsideRefusal
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.appBase
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
@@ -50,7 +51,7 @@ class PublicRoutes(
     private val privacy: Boolean = false,
 ) {
     private class Visit(val call: ApplicationCall, val preview: Boolean) {
-        val appBase = if (call.request.local.uri.startsWith("/space/")) "/space" else ""
+        val appBase = call.appBase
         val base = appBase + if (preview) "/public-preview" else "/public"
     }
 

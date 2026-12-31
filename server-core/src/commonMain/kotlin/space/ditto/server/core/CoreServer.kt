@@ -108,7 +108,7 @@ private fun Routing.installRobotsTxt(config: CoreServerConfig) {
  * Strips a leading [prefix] (default `"/space"`) from an incoming request URI while preserving
  * query parameters, returning `null` if the path does not match [prefix] as a whole path segment.
  */
-internal fun stripBasePathPrefix(uri: String, prefix: String = "/space"): String? {
+internal fun stripBasePathPrefix(uri: String, prefix: String = APP_BASE): String? {
     val q = uri.indexOf('?')
     val path = if (q >= 0) uri.substring(0, q) else uri
     val query = if (q >= 0) uri.substring(q) else ""
@@ -218,6 +218,8 @@ data class CoreServerConfig(
     val localhostOnly: Boolean = false,
     /** False hides this installation from search engines and other crawlers. */
     val searchEngines: Boolean = false,
+    /** Null when this installation has one address. */
+    val mainAddress: MainAddress? = null,
     val embeddedWebReader: ((String) -> ByteArray?)? = null,
     val requestLimit: (String) -> Duration = ::requestLimit,
 )
@@ -244,6 +246,7 @@ fun Application.configureCoreServer(
     if (!config.searchEngines && pluginOrNull(HideFromSearchPlugin) == null) {
         install(HideFromSearchPlugin)
     }
+    config.mainAddress?.let { install(toMainAddress(it)) }
     installRequestLimit(config.requestLimit)
     val pluginNames = plugins.flatMap { it.reportedNames }
     routing {

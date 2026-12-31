@@ -20,6 +20,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import space.ditto.server.core.appBase
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
@@ -77,7 +78,10 @@ class DataRepoSetupRoutes(
     private val store: GitHubEventsAppStore,
     private val gh: GitHubClient,
     private val dataRepo: String,
+    /** Where GitHub sends its events. */
     private val publicOrigin: String,
+    /** The address people use, where they come back to from GitHub. */
+    private val webOrigin: String = publicOrigin,
     private val firstOwner: Member?,
     @Suppress("UNUSED_PARAMETER") firstProject: ProjectDto? = null,
     private val githubApiBase: String = "https://api.github.com",
@@ -94,7 +98,7 @@ class DataRepoSetupRoutes(
         val cookie = call.request.cookies["__session"]
         val principal = if (!cookie.isNullOrBlank()) verifier.verify(cookie) else null
         if (principal == null) {
-            val back = "/?next=" + "/github/setup".encodeURLQueryComponent()
+            val back = "${call.appBase}/?next=" + "/github/setup".encodeURLQueryComponent()
             call.respondGitHubPage(
                 HttpStatusCode.Unauthorized,
                 "Sign in first",
@@ -127,7 +131,7 @@ class DataRepoSetupRoutes(
             HttpStatusCode.OK,
             "GitHub is connected",
             """<p class="mut">Your team's tasks and wiki are saved in ${repoLink()}.${if (added) " You are its first member." else ""}</p>
-            <p class="mut">To let others in, add them in Settings, under People.</p>${button("/", "Open dittoSPACE")}""",
+            <p class="mut">To let others in, add them in Settings, under People.</p>${button("${call.appBase}/", "Open dittoSPACE")}""",
         )
     }
 
@@ -137,13 +141,13 @@ class DataRepoSetupRoutes(
         val state = manifest.newState()
         val body = buildJsonObject {
             put("name", GitHubAppManifest.appName("dittospace-data", dataRepo))
-            put("url", origin)
+            put("url", webOrigin)
             put("hook_attributes", buildJsonObject {
                 put("url", "$origin/github/webhook")
                 put("active", true)
             })
-            put("redirect_url", "$origin/github/setup/callback")
-            put("setup_url", "$origin/github/setup")
+            put("redirect_url", "${webOrigin.trimEnd('/')}/github/setup/callback")
+            put("setup_url", "${webOrigin.trimEnd('/')}/github/setup")
             put("public", false)
             put("default_permissions", buildJsonObject {
                 put("contents", "write")
@@ -178,7 +182,7 @@ class DataRepoSetupRoutes(
             "Install the GitHub App",
             """<p class="mut">The App exists, but it can't open ${repoLink()} yet. Install it, and choose <b>only that repository</b>.</p>
             <div class="actions"><a class="btn pri" href="${escapeHtml(install)}">Install it on GitHub</a>
-            <a class="btn txt" href="/github/setup">Check again</a><a class="btn txt" href="/github/setup?new=1">Start over</a></div>""",
+            <a class="btn txt" href="${call.appBase}/github/setup">Check again</a><a class="btn txt" href="${call.appBase}/github/setup?new=1">Start over</a></div>""",
         )
     }
 
@@ -198,7 +202,7 @@ class DataRepoSetupRoutes(
             return call.respondFailure("The App's key could not be saved in Google Secret Manager.", HttpStatusCode.InternalServerError)
         }
         call.response.headers.append(HttpHeaders.CacheControl, "no-store")
-        call.respondRedirect(GitHubAppManifest.installUrl(app.slug) ?: "/github/setup")
+        call.respondRedirect(GitHubAppManifest.installUrl(app.slug) ?: "${call.appBase}/github/setup")
     }
 
     /** True when it wrote `config/members.yaml`. Setup creates no projects; the owner names the first project on first run. */
@@ -229,7 +233,7 @@ class DataRepoSetupRoutes(
     }.getOrDefault(false)
 
     private suspend fun ApplicationCall.respondFailure(html: String, status: HttpStatusCode = HttpStatusCode.BadGateway) =
-        respondGitHubPage(status, "That didn't work", """<p class="err">$html</p>${button("/github/setup", "Try again")}""")
+        respondGitHubPage(status, "That didn't work", """<p class="err">$html</p>${button("$appBase/github/setup", "Try again")}""")
 
     private fun repoLink(): String =
         """<a href="https://github.com/${escapeHtml(dataRepo)}" target="_blank" rel="noopener">${escapeHtml(dataRepo)}</a>"""

@@ -81,6 +81,16 @@ variable "public_url" {
   description = "Your own address, such as https://dittospace.example.com. Empty: the address Google gives the server."
 }
 
+variable "main_url" {
+  type        = string
+  default     = ""
+  description = "Only when people use another address than programs, such as https://example.com/space: pages at public_url then lead there. First do \"A second address\" in deploy/OPTIONS.md. Empty: public_url is for both."
+  validation {
+    condition     = var.main_url == "" || (var.public_url != "" && can(regex("^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(/space)?/?$", var.main_url)))
+    error_message = "Write https://example.com or https://example.com/space, and set public_url too."
+  }
+}
+
 variable "sign_in_domains" {
   type        = list(string)
   default     = []

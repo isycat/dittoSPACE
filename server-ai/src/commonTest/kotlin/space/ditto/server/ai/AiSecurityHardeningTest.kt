@@ -438,6 +438,41 @@ class AiSecurityHardeningTest {
     }
 
     @Test
+    fun peopleApproveAtTheMainAddressAndProgramsKeepTheirs() = testApplication {
+        val owner = Member(id = "erin", name = "Erin", role = "owner")
+        val verifier = SessionVerifier { tok -> if (tok == "erin") MemberPrincipal(owner) else null }
+        val oauth = OAuthServer(verifier, publicOrigin = "https://old.example.org", webOrigin = "https://example.com/space")
+        application {
+            configureCoreServer(CoreServerConfig())
+            routing { oauth.install(this) }
+        }
+        val http = createClient { followRedirects = false }
+        val cb = "https://claude.ai/api/mcp/auth_callback"
+        val reg = http.post("/oauth/register") { contentType(ContentType.Application.Json); setBody("""{"client_name":"Robot","redirect_uris":["$cb"]}""") }
+        val id = CoreJson.parseToJsonElement(reg.bodyAsText()).jsonObject["client_id"]!!.jsonPrimitive.content
+        val challenge = OAuthServer.s256Challenge("verifier_abcdefghijklmnopqrstuvwxyz_0123456789_ABCDEF")
+        val asked = "/space/oauth/authorize?response_type=code&client_id=$id&redirect_uri=$cb&code_challenge=$challenge&code_challenge_method=S256&resource=https://old.example.org/mcp/robot-1"
+
+        val stranger = http.get(asked).bodyAsText()
+        assertTrue("""href="https://example.com/space/?next=""" in stranger, stranger)
+        val page = http.get(asked) { cookie("__session", "erin") }.bodyAsText()
+        assertTrue("""action="/space/oauth/authorize"""" in page && """value="robot-1"""" in page, page)
+
+        suspend fun approve(from: String) = http.post("/space/oauth/authorize") {
+            cookie("__session", "erin")
+            header("Origin", from)
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("client_id=$id&redirect_uri=$cb&code_challenge=$challenge&runtime=robot-1")
+        }
+        assertEquals(HttpStatusCode.Forbidden, approve("https://evil.example").status)
+        for (from in listOf("https://example.com", "https://old.example.org")) {
+            val done = approve(from)
+            assertEquals(HttpStatusCode.Found, done.status, from)
+            assertTrue("old.example.org" in done.headers[HttpHeaders.Location].orEmpty().substringAfter("iss=", ""), "the issuer that the program knows")
+        }
+    }
+
+    @Test
     fun oauthRfc7591RegistrationMetadataAndBrowserConsentFlowWorks() = testApplication {
         val owner = Member(id = "erin", name = "Erin", role = "owner")
         val verifier = SessionVerifier { tok -> if (tok == "erin") MemberPrincipal(owner) else null }

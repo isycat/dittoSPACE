@@ -239,7 +239,7 @@ object Markdown {
 
     /** Pictures uploaded here are shown. One from another site is a link, so opening a page never reports the reader to that site. */
     private fun image(doc: Document, img: Element) {
-        val src = img.getAttribute("src").orEmpty()
+        val src = img.getAttribute("src").orEmpty().let { ownPath(it) ?: it }
         val alt = img.getAttribute("alt").orEmpty()
         val inLink = img.closest("a") != null
         val shown = if (inLink) img else doc.createElement("a")
@@ -271,6 +271,7 @@ object Markdown {
         val href = a.getAttribute("href").orEmpty()
         when {
             href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true) -> {
+                a.setAttribute("href", atMainAddress(href))
                 a.setAttribute("target", "_blank")
                 a.setAttribute("rel", "noopener noreferrer nofollow")
                 if (a.textContent == href) {

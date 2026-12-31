@@ -32,6 +32,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.appBase
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
@@ -103,9 +104,17 @@ class OAuthServer(
     private val legacyStateLoader: (suspend () -> String?)? = null,
     private val accessControl: AccessControl = AccessControl(),
     publicOrigin: String = "https://dittospace.example.com",
+    /** The address people use, where they sign in and approve. [publicOrigin] is the one that programs know. */
+    webOrigin: String = publicOrigin,
     private val http: HttpClient? = null,
 ) : McpAuthenticator {
     private val origin = publicOrigin.trimEnd('/')
+
+    /** Where people sign in, when that is not the address that programs use. */
+    private val signInAt = webOrigin.trimEnd('/').takeIf { it != origin }
+
+    /** The sites that the approval page can be on, as browsers write them. */
+    private val pageOrigins = listOf(webOrigin, publicOrigin).map { it.split('/').take(3).joinToString("/") }
     private val cimdCache = linkedMapOf<String, Pair<OAuthClient, Long>>()
     private val mutex = Mutex()
     private val clients = linkedMapOf<String, OAuthClient>()
@@ -284,7 +293,7 @@ class OAuthServer(
                 val reqOrigin = call.request.headers["Origin"].orEmpty().trimEnd('/')
                 val sameOriginOk = when {
                     secFetchSite.isNotEmpty() -> secFetchSite == "same-origin"
-                    reqOrigin.isNotEmpty() -> reqOrigin.equals(origin, ignoreCase = true)
+                    reqOrigin.isNotEmpty() -> pageOrigins.any { it.equals(reqOrigin, ignoreCase = true) }
                     else -> true
                 }
                 if (!sameOriginOk) {
@@ -703,7 +712,7 @@ class OAuthServer(
             if (state.isNotEmpty()) add("state" to state)
             add("iss" to origin)
         })
-        val signInUrl = "/?next=" + signInBackPath.encodeURLQueryComponent()
+        val signInUrl = "${signInAt ?: appBase}/?next=" + signInBackPath.encodeURLQueryComponent()
         val clientLabel = escapeHtml(client.clientName.ifBlank { "An MCP client" })
         val returnHost = escapeHtml(displayHost(redirectUri))
         val canApprove = principal != null && accessControl.can(principal.member.id, principal.member.role, Permission.APPS_APPROVE)
@@ -731,7 +740,7 @@ class OAuthServer(
             else -> """
                 <p class="mut"><b>$clientLabel</b> wants to connect to dittoSPACE MCP (signed in as <b>@${escapeHtml(principal.member.id)}</b>, returns to <code>$returnHost</code>).</p>
                 $errHtml
-                <form method="POST" action="/oauth/authorize">
+                <form method="POST" action="$appBase/oauth/authorize">
                   <input type="hidden" name="client_id" value="${escapeHtml(client.clientId)}">
                   <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}">
                   <input type="hidden" name="code_challenge" value="${escapeHtml(codeChallenge)}">

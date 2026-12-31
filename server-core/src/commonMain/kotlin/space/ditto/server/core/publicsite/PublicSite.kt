@@ -48,8 +48,18 @@ class PublicSite(
     private val accessControl: AccessControl,
     /** `https://…` of this installation, without a slash at the end. */
     val origin: String = "",
+    /** Its other address, if it has one. Links and pictures in older texts can start with it. */
+    otherOrigin: String? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
+    private val origins = listOfNotNull(origin, otherOrigin).filter { it.isNotEmpty() }.sortedByDescending { it.length }
+
+    /** [url] without the address of this installation, or as it is when it leads elsewhere. */
+    private fun ownPath(url: String): String {
+        val own = origins.firstOrNull { url == it || url.startsWith("$it/") } ?: return url
+        return url.removePrefix(own).ifEmpty { "/" }
+    }
+
     private val bodies = SharedMap<String, PublicBody>()
 
     /** The projects somebody put on the public site. */
@@ -121,7 +131,7 @@ class PublicSite(
 
     /** Whether a public page or item of [project] shows the picture [name], as `2026-….png`. */
     suspend fun showsPicture(project: ProjectDto, name: String): Boolean {
-        fun shows(text: String) = PICTURE.findAll(if (origin.isEmpty()) text else text.replace("$origin/img/", " /img/")).any { it.groupValues[1] == name }
+        fun shows(text: String) = PICTURE.findAll(origins.fold(text) { t, o -> t.replace("$o/img/", " /img/") }).any { it.groupValues[1] == name }
         return places(project).any { shows(it.page?.bodyMd.orEmpty()) } ||
             items(project).any { shows(item(project, it.id)?.second.orEmpty()) }
     }
@@ -146,14 +156,14 @@ class PublicSite(
             }
 
             override fun link(href: String): String? {
-                val here = if (origin.isNotEmpty() && (href == origin || href.startsWith("$origin/"))) href.removePrefix(origin).ifEmpty { "/" } else href
+                val here = ownPath(href)
                 if (here.startsWith("https://") || here.startsWith("http://") || here.startsWith("mailto:")) return here
                 if (':' in here || here.startsWith("//") || here.isBlank()) return null
                 val fragment = here.substringAfter('#', "").let { if (it.isEmpty()) "" else "#$it" }
                 val path = here.substringBefore('#').substringBefore('?')
                 if (path.startsWith("/")) {
                     val parts = path.trim('/').split('/')
-                    if (parts.first() == "public") return here
+                    if (parts.first() == "public") return base.substringBefore("/public") + here
                     if (parts.getOrNull(0) != "p" || parts.getOrNull(1) != project.id) return null
                     return when (parts.getOrNull(2)) {
                         "wiki" -> page(parts.drop(3).joinToString("/"))?.plus(fragment)
@@ -174,8 +184,7 @@ class PublicSite(
             }
 
             override fun picture(src: String): String? {
-                val own = src.removePrefix(origin)
-                return OWN_PICTURE.matchEntire(own)?.let { "$home/img/${it.groupValues[1]}" }
+                return OWN_PICTURE.matchEntire(ownPath(src))?.let { "$home/img/${it.groupValues[1]}" }
             }
         }
     }

@@ -46,7 +46,7 @@ class ClaudeWakeStore(
     private val firestore: DocumentStore? = null,
     private val legacyStateLoader: (suspend () -> String?)? = null,
     /** Where the link in a wake points. */
-    private val publicOrigin: String = "https://dittospace.example.com",
+    private val webOrigin: String = "https://dittospace.example.com",
     private val secretManagerBase: String = "https://secretmanager.googleapis.com",
     private val fireOverride: (suspend (fireUrl: String, token: String, text: String) -> Result<String>)? = null,
 ) {
@@ -155,7 +155,7 @@ class ClaudeWakeStore(
         if (!isValidFireUrl(url) || token.isBlank()) {
             return Result.failure(IllegalStateException("no wake task: the coordinator has not set one up"))
         }
-        return fireRoutine(url, token, WakeText.claudeLine(wakeId, batch, publicOrigin, lineStart))
+        return fireRoutine(url, token, WakeText.claudeLine(wakeId, batch, webOrigin, lineStart))
     }
 
     private suspend fun fireRoutine(fireUrl: String, token: String, text: String): Result<String> {

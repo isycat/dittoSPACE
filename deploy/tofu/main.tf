@@ -257,6 +257,7 @@ resource "google_cloud_run_v2_service" "server" {
       dynamic "env" {
         for_each = merge({
           DS_PUBLIC_URL          = local.url
+          DS_MAIN_URL            = trimsuffix(var.main_url, "/")
           DS_FIREBASE_PROJECT_ID = var.project
           DS_FIREBASE_API_KEY    = data.google_firebase_web_app_config.web.api_key
           DS_FIRESTORE_PROJECT   = var.project

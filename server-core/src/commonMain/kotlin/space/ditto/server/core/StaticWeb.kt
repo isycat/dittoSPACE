@@ -3,6 +3,7 @@ package space.ditto.server.core
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
@@ -29,6 +30,9 @@ data class ClientConfigPayload(
     val local: Boolean = false,
     val privacy: Boolean = false,
     val openSignIn: Boolean = false,
+    val mainUrl: String? = null,
+    val oldHosts: List<String> = emptyList(),
+    val backendOrigin: String? = null,
 )
 
 data class ClientConfig(
@@ -46,6 +50,7 @@ data class ClientConfig(
     val privacy: Boolean = false,
     /** Whether anyone can sign in at the moment, so that the sign-in page can say so. */
     val openSignIn: () -> Boolean = { false },
+    val mainAddress: MainAddress? = null,
 ) {
     fun toScriptBytes(): ByteArray {
         val payload = ClientConfigPayload(
@@ -58,6 +63,9 @@ data class ClientConfig(
             local = local,
             privacy = privacy,
             openSignIn = openSignIn(),
+            mainUrl = mainAddress?.url,
+            oldHosts = mainAddress?.oldHosts.orEmpty(),
+            backendOrigin = mainAddress?.programs,
         )
         return ("window.DITTOSPACE_CONFIG = " + CoreJson.encodeToString(payload) + ";\n").encodeToByteArray()
     }
@@ -91,6 +99,22 @@ internal fun guessContentType(path: String): ContentType = when {
     path.endsWith(".woff2", ignoreCase = true) -> ContentType("font", "woff2")
     path.endsWith(".txt", ignoreCase = true) -> ContentType.Text.Plain
     else -> ContentType.Application.OctetStream
+}
+
+/** Sends a file of the website, or only "not changed" to a browser that has this version of it already. */
+private suspend fun ApplicationCall.respondAsset(bytes: ByteArray, type: ContentType, gzip: Boolean = false) {
+    // FNV-1a. It only tells versions of a file apart, so it needn't resist anybody.
+    var hash = -3750763034362895579L
+    for (b in bytes) hash = (hash xor (b.toLong() and 0xff)) * 1099511628211L
+    val tag = "${bytes.size.toString(36)}-${hash.toULong().toString(36)}"
+    response.header(HttpHeaders.ETag, "\"$tag\"")
+    // A content network that packs the file again marks the tag as weak.
+    if (request.headers[HttpHeaders.IfNoneMatch]?.split(',')?.any { it.trim().removePrefix("W/").trim('"') == tag } == true) {
+        respondBytes(ByteArray(0), status = HttpStatusCode.NotModified)
+    } else {
+        if (gzip) response.header(HttpHeaders.ContentEncoding, "gzip")
+        respondBytes(bytes, type, HttpStatusCode.OK)
+    }
 }
 
 /**
@@ -148,8 +172,7 @@ fun Routing.installStaticWeb(
             if (exists(gzPath)) {
                 val gzBytes = readBytes(gzPath)
                 if (gzBytes != null) {
-                    call.response.header(HttpHeaders.ContentEncoding, "gzip")
-                    call.respondBytes(gzBytes, JsContentType, HttpStatusCode.OK)
+                    call.respondAsset(gzBytes, JsContentType, gzip = true)
                     return@get
                 }
             }
@@ -161,7 +184,7 @@ fun Routing.installStaticWeb(
             if (rel.endsWith(".svg", ignoreCase = true)) {
                 call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
             }
-            call.respondBytes(directBytes, guessContentType(rel), HttpStatusCode.OK)
+            call.respondAsset(directBytes, guessContentType(rel))
             return@get
         }
 
@@ -169,7 +192,7 @@ fun Routing.installStaticWeb(
         if (!rel.contains('.')) {
             val indexBytes = readBytes("$root/index.html")
             if (indexBytes != null) {
-                call.respondBytes(indexBytes, ContentType.Text.Html.withParameter("charset", "utf-8"), HttpStatusCode.OK)
+                call.respondAsset(indexBytes, ContentType.Text.Html.withParameter("charset", "utf-8"))
                 return@get
             }
         }
@@ -226,8 +249,7 @@ fun Routing.installEmbeddedStaticWeb(
         if (rel.endsWith(".js") && acceptsGzip) {
             val gzBytes = readAsset("$rel.gz")
             if (gzBytes != null) {
-                call.response.header(HttpHeaders.ContentEncoding, "gzip")
-                call.respondBytes(gzBytes, JsContentType, HttpStatusCode.OK)
+                call.respondAsset(gzBytes, JsContentType, gzip = true)
                 return@get
             }
         }
@@ -237,14 +259,14 @@ fun Routing.installEmbeddedStaticWeb(
             if (rel.endsWith(".svg", ignoreCase = true)) {
                 call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
             }
-            call.respondBytes(directBytes, guessContentType(rel), HttpStatusCode.OK)
+            call.respondAsset(directBytes, guessContentType(rel))
             return@get
         }
 
         if (!rel.contains('.')) {
             val indexBytes = readAsset("index.html")
             if (indexBytes != null) {
-                call.respondBytes(indexBytes, ContentType.Text.Html.withParameter("charset", "utf-8"), HttpStatusCode.OK)
+                call.respondAsset(indexBytes, ContentType.Text.Html.withParameter("charset", "utf-8"))
                 return@get
             }
         }

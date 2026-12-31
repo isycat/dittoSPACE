@@ -46,6 +46,7 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 `node web/test/dialogs.mjs` works the dialogs, menus and settings fields with keys.
 `node web/test/menus.mjs` presses beside open menus with a mouse and a finger.
 `node web/test/filter-row.mjs` checks that the views, the filter and the buttons after it stand equally far apart, on a phone and on wider screens.
+`node web/test/main-address.mjs` opens links at an old address of a website that has two, and checks where they lead.
 `node web/test/topic.mjs` changes a channel's topic in its details.
 `node web/test/archive.mjs` archives and restores a channel.
 

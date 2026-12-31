@@ -64,7 +64,7 @@ object Config {
     val openSignIn: Boolean = c.openSignIn == true
     /** Web URL of the data repo (for "Open file" on items that fail to parse); from the served config, never a literal. */
     val dataRepoUrl: String? = c.dataRepoUrl as String?
-    /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
+    /** The address for programs: MCP and the companion pairing link. Defaults to this page's origin (the backend serves the app). */
     val backendOrigin: String = (c.backendOrigin as String?) ?: (kotlinx.browser.window.location.origin + basePath)
     /** The open project: starts from config, then follows /p/{project}/ in the URL and the project switcher. */
     var project: String by androidx.compose.runtime.mutableStateOf((c.project as String?)?.ifBlank { null } ?: kotlinx.browser.localStorage.getItem("ds-project").orEmpty())

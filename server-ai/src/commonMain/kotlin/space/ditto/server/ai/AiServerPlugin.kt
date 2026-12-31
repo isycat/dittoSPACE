@@ -45,6 +45,8 @@ class AiServerPlugin(
     private val imageStore: ImageStore? = null,
     private val overview: OverviewRoutes? = null,
     private val publicOrigin: String = "https://dittospace.example.com",
+    /** The address people use. [publicOrigin] is the one for programs. */
+    private val webOrigin: String = publicOrigin,
     /** This server's own address, for the request it keeps open to itself (see [OpenRequest]). Without it, posts wait for their wakes. */
     selfOrigin: String? = null,
     private val github: GitHubClient? = null,
@@ -61,7 +63,7 @@ class AiServerPlugin(
         tokenProvider = gcpTokenProvider,
         firestore = firestore,
         legacyStateLoader = legacyStateLoader,
-        publicOrigin = publicOrigin,
+        webOrigin = webOrigin,
     ),
     val coordinators: CoordinatorRegistry = CoordinatorRegistry(
         github = github,
@@ -180,6 +182,7 @@ class AiServerPlugin(
                     legacyStateLoader = legacyStateLoader,
                     accessControl = accessControl,
                     publicOrigin = publicOrigin,
+                    webOrigin = webOrigin,
                     http = http,
                 ).also { it.install(routing) }
             } else {
@@ -201,6 +204,7 @@ class AiServerPlugin(
                     wiki = wiki,
                     imageStore = imageStore,
                     publicOrigin = publicOrigin,
+                    webOrigin = webOrigin,
                     http = http,
                     firestore = firestore,
                     accessControl = accessControl,

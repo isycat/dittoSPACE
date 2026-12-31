@@ -17,7 +17,7 @@ export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Serves the website. `api(method, path, body, query)` gives the answer to a request, or null for HTTP 404. With `refused` in it, that is the HTTP status. */
 async function answerRequest(config, api, req, res) {
-  const url = new URL(req.url, "http://localhost");
+  const url = new URL(req.url.replace(/^\/space(?=[/?]|$)/, "") || "/", "http://localhost"); // the server takes both, too
   const send = (status, type, body) => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" }); res.end(body); };
   if (url.pathname === "/config.js") return send(200, TYPES[".js"], `window.DITTOSPACE_CONFIG = ${JSON.stringify({ project, projectName: "Example CAD", ...config })};`);
   if (url.pathname.startsWith("/api/")) {

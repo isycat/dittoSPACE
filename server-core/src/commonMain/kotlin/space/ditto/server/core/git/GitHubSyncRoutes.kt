@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
+import space.ditto.server.core.appBase
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SharedMap
@@ -72,7 +73,10 @@ class GitHubSyncRoutes(
     private val dataBranch: String = "main",
     private val dataAppConfigured: Boolean = false,
     private val eventsAppConfigured: Boolean = false,
+    /** Where GitHub sends its events. */
     private val publicOrigin: String = "",
+    /** The address people use, where they come back to from GitHub. */
+    private val webOrigin: String = publicOrigin,
     private val onResync: suspend (project: String?) -> ResyncReport = { ResyncReport() },
     private val onDataPush: suspend (paths: List<String>) -> ResyncReport = { ResyncReport() },
     private val nowMillis: () -> Long = ::currentEpochMillis,
@@ -233,7 +237,7 @@ class GitHubSyncRoutes(
         val cookie = call.request.cookies["__session"]
         val principal = if (!cookie.isNullOrBlank()) verifier.verify(cookie) else null
         if (principal == null) {
-            val back = "/?next=" + "/github/app-manifest/start".encodeURLQueryComponent()
+            val back = "${call.appBase}/?next=" + "/github/app-manifest/start".encodeURLQueryComponent()
             call.respondGitHubPage(
                 HttpStatusCode.Unauthorized,
                 "Sign in required",
@@ -262,12 +266,12 @@ class GitHubSyncRoutes(
         val manifestJson = CoreJson.encodeToString(
             buildJsonObject {
                 put("name", GitHubAppManifest.appName("dittospace-events", dataRepo))
-                put("url", origin)
+                put("url", webOrigin)
                 put("hook_attributes", buildJsonObject {
                     put("url", "$origin/github/webhook")
                     put("active", true)
                 })
-                put("redirect_url", "$origin/github/app-manifest/callback")
+                put("redirect_url", "${webOrigin.trimEnd('/')}/github/app-manifest/callback")
                 put("public", false)
                 put("default_permissions", buildJsonObject {
                     put("actions", "read")
@@ -289,7 +293,7 @@ class GitHubSyncRoutes(
               <input type="hidden" name="manifest" value="${escapeHtml(manifestJson)}">
               <div class="actions">
                 <button class="btn pri" type="submit">Continue to GitHub</button>
-                <a class="btn txt" href="/settings">Cancel</a>
+                <a class="btn txt" href="${call.appBase}/settings">Cancel</a>
               </div>
             </form>
         """.trimIndent()
@@ -308,12 +312,12 @@ class GitHubSyncRoutes(
         val stateOk = manifest.takeState(state)
         val evStore = eventsAppStore
         if (code.isBlank() || !stateOk || http == null || evStore == null) {
-            call.respondGitHubPage(HttpStatusCode.BadRequest, "Invalid or expired setup link", """<p class="err">Start again from Settings › GitHub.</p><div class="actions"><a class="btn pri" href="/settings">Back to Settings</a></div>""")
+            call.respondGitHubPage(HttpStatusCode.BadRequest, "Invalid or expired setup link", """<p class="err">Start again from Settings › GitHub.</p><div class="actions"><a class="btn pri" href="${call.appBase}/settings">Back to Settings</a></div>""")
             return
         }
         val app = manifest.exchange(code)
         if (app == null) {
-            call.respondGitHubPage(HttpStatusCode.BadGateway, "GitHub setup failed", """<p class="err">Could not exchange the GitHub App manifest code. Try again from Settings › GitHub.</p><div class="actions"><a class="btn pri" href="/settings">Back to Settings</a></div>""")
+            call.respondGitHubPage(HttpStatusCode.BadGateway, "GitHub setup failed", """<p class="err">Could not exchange the GitHub App manifest code. Try again from Settings › GitHub.</p><div class="actions"><a class="btn pri" href="${call.appBase}/settings">Back to Settings</a></div>""")
             return
         }
         if (!app.isValid || app.webhookSecret.isBlank()) {
@@ -326,7 +330,7 @@ class GitHubSyncRoutes(
             return
         }
         call.response.header(HttpHeaders.CacheControl, "no-store")
-        call.respondRedirect(GitHubAppManifest.installUrl(app.slug) ?: "/settings")
+        call.respondRedirect(GitHubAppManifest.installUrl(app.slug) ?: "${call.appBase}/settings")
     }
 
     private suspend fun handleWebhook(call: ApplicationCall) {

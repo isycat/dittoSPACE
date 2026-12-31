@@ -171,6 +171,23 @@ class PublicSiteTest {
     }
 
     @Test
+    fun textsWithEitherAddressOfTheInstallationWork() = runTest {
+        val w = World()
+        w.fill()
+        val site = PublicSite(w.backlog, w.roadmap, w.wiki, w.access, "https://example.com/space", "https://old.example.org", nowMillis = { w.now })
+        val alpha = site.project("alpha")!!
+        val links = site.links(alpha, "/space/public")
+        for (address in listOf("", "https://example.com/space", "https://old.example.org")) {
+            assertEquals("/space/public/alpha/items/${w.public}", links.link("$address/p/alpha/items/${w.public}"), address)
+            assertEquals("/space/public/alpha/wiki/guide", links.link("$address/public/alpha/wiki/guide"), address)
+            assertEquals("/space/public/alpha/img/$shownPicture", links.picture("$address/img/$shownPicture"), address)
+        }
+        assertEquals("https://old.example.org.evil.example/p/alpha", links.link("https://old.example.org.evil.example/p/alpha"))
+        w.wiki.putPage("alpha", "public/old", "![x](https://old.example.org/img/$otherPicture)", "erin")
+        assertTrue(site.showsPicture(alpha, otherPicture))
+    }
+
+    @Test
     fun whatIsTakenOffIsGoneAtOnce() = world { client ->
         suspend fun status(path: String) = client.get("/public$path").status
         assertEquals(HttpStatusCode.OK, status("/alpha/items/$public"))

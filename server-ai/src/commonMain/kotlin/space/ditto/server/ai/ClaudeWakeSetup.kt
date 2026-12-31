@@ -165,24 +165,24 @@ internal object ClaudeWakeSetup {
             "trigger_id, and in the same call $REPORT\nPROMPT: ${prompt(id)}"
 
     /** All that the owner has to do, for the coordinator to pass on as it is. */
-    private fun links(id: String, trigger: String, publicOrigin: String): String =
+    private fun links(id: String, trigger: String, webOrigin: String): String =
         "Two links and $id can be woken:\n" +
             "1. [Open the wake task](https://claude.ai/code/routines/$trigger): click Edit, then + in the Trigger row, API, " +
             "Generate token (or Regenerate). Copy the token.\n" +
-            "2. [Open dittoSPACE](${publicOrigin.trimEnd('/')}/coordinators?c=$id&wake=$trigger): paste the token and press Save. " +
+            "2. [Open dittoSPACE](${webOrigin.trimEnd('/')}/coordinators?c=$id&wake=$trigger): paste the token and press Save. " +
             "The fire URL is already filled in."
 
-    private fun askForToken(rec: CoordinatorRecord, task: WakeTaskStatus, publicOrigin: String): String =
+    private fun askForToken(rec: CoordinatorRecord, task: WakeTaskStatus, webOrigin: String): String =
         "Only your owner can make its token. Send your owner the message below word for word, as your whole reply, and stop: " +
             "do not poll. The token must never be posted in a chat or saved in a file. When it is saved, a wake arrives by itself: " +
             "confirm it with inbox_read, then tell your owner in one line that wakes work.\n" +
-            "MESSAGE:\n${links(rec.id, task.trigger, publicOrigin)}"
+            "MESSAGE:\n${links(rec.id, task.trigger, webOrigin)}"
 
     /**
      * [sent]: this call to register came with the prompt and the target of the wake task. Without them the task is always
      * checked, because it can be changed on claude.ai without dittoSPACE knowing.
      */
-    fun next(rec: CoordinatorRecord, task: WakeTaskStatus, publicOrigin: String, sent: Boolean): String = when {
+    fun next(rec: CoordinatorRecord, task: WakeTaskStatus, webOrigin: String, sent: Boolean): String = when {
         task.unreadable -> "The server cannot read the stored wake tokens right now. Change nothing, and call register again later."
         task.trigger.isBlank() ->
             "dittoSPACE knows no wake task of yours yet. First look for one named \"dittoSPACE wake\" in this project: with " +
@@ -202,10 +202,10 @@ internal object ClaudeWakeSetup {
         task.refused ->
             "Claude refused the last wake: the task ${task.trigger} is gone, or its token no longer works. Look the task up with " +
                 "get_trigger, in a thread if this chat does not have that tool.\n" +
-                "IF THE TASK EXISTS: ${askForToken(rec, task, publicOrigin)}\n" +
+                "IF THE TASK EXISTS: ${askForToken(rec, task, webOrigin)}\n" +
                 "IF THE TASK IS GONE: ${create(rec.id)}"
         !isCurrent(rec) || (task.hasToken && !sent) -> checkStep(rec, task, sent)
-        !task.hasToken -> "The wake task has no token here yet. ${askForToken(rec, task, publicOrigin)}"
+        !task.hasToken -> "The wake task has no token here yet. ${askForToken(rec, task, webOrigin)}"
         else -> "Ready: each wake starts a separate run that copies one line into the project chat. It starts with `$LINE_START`, also if your instructions still name `$OLD_LINE_START`. That line is your wake: " +
             "call inbox_read with the wake id from its link. The task goes to the main chat and has the current prompt, version $VERSION. " +
             "If the project still has another task named \"dittoSPACE wake\", have a thread delete that one, but only after a wake has arrived through this one."
