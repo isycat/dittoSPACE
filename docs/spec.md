@@ -478,6 +478,8 @@ Chat logs stay forever, and Slack is the model for chat.
 - dittoSPACE never asks a source for news, so nothing runs between events.
 
 **Storage: Firestore live, git archive (keeps the plan's rule that Firestore is rebuildable from git)**
+
+> Status, 31 December 2026: the server does not archive chat to git, and the owner decided to leave it so. Chat is only in Firestore. The archive described here, in §2.1 and in §2.2 is not built.
 - Every message is a permanent Firestore doc (`channels/{c}/msgs/{seq}`), no TTL. The web listens only to the last 50 messages of the open channel and to channel docs for the sidebar; older pages load on scroll.
 - Archive: messages are appended to the data repo as `chat/<channel>/<yyyy>/<yyyy-mm-dd>.md` (YAML front matter for the channel; one markdown block per message with seq, author, time, thread_of, reactions). No JSON.
 - The archive flush is event-driven, never scheduled. It runs when 50 messages are pending, with any other commit the git writer makes, on instance shutdown (Cloud Run SIGTERM gives a short grace period [I: length to confirm]) and at cold start for anything left. `channels/{c}.archived_through_seq` records progress. At ~300 messages a day this is about 6 to 10 extra commits a day.
