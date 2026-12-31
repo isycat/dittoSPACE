@@ -65,6 +65,7 @@ import platform.windows.WM_MOUSELEAVE
 import platform.windows.WM_MOUSEMOVE
 import platform.windows.WM_SYSKEYDOWN
 import platform.winui.ds_create_shortcut
+import space.ditto.companion.wake.AntigravityState
 import space.ditto.server.core.deleteFile
 import space.ditto.server.core.ensureDir
 import space.ditto.server.core.getEnv
@@ -366,6 +367,10 @@ class BehaviourCheckTest {
                 override fun openServer(server: ServerProfile) { actions++ }
                 override fun openLogsDir() { actions++ }
                 override fun unpair() { actions++ }
+                override fun antigravityState() = AntigravityState.READY
+                override fun checkAntigravity() { actions++ }
+                override fun setUpAntigravity() { actions++ }
+                override fun openAntigravityDownload() { actions++ }
             }
             PreferencesWindow.show(cb)
             try {

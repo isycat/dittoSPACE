@@ -60,7 +60,10 @@ import platform.windows.WM_RBUTTONUP
 import platform.windows.WM_TIMER
 import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
+import space.ditto.companion.wake.AgyLocator
 import space.ditto.companion.wake.AntigravitySender
+import space.ditto.companion.wake.AntigravitySetup
+import space.ditto.companion.wake.AntigravityState
 import space.ditto.companion.wake.CodexCloudSender
 import space.ditto.companion.wake.CodexHook
 import space.ditto.companion.wake.CodexLocator
@@ -147,6 +150,15 @@ object CompanionApp : PreferencesCallbacks {
         readRefreshToken = { WindowsPlatform.readSecret("refresh_token") },
         saveRefreshToken = { WindowsPlatform.writeSecret("refresh_token", it) },
         log = CompanionLogger::log,
+    )
+    private val antigravity = AntigravitySetup(
+        WindowsTerminals,
+        { AgyLocator.find() },
+        { CompanionPaths.emptyDir().also(::ensureDir) },
+        WindowsProcesses::runInWindow,
+        CompanionLogger::log,
+        wakeScope,
+        PreferencesWindow::refresh,
     )
     private var ignoreNextButtonUp = false
     private var stateIcons: Map<TrayBadge, HICON?> = emptyMap()
@@ -585,6 +597,17 @@ object CompanionApp : PreferencesCallbacks {
             WindowsPlatform.openUrl(url)
         }
     }
+
+    override fun antigravityState(): AntigravityState {
+        if (antigravity.state == AntigravityState.UNKNOWN) antigravity.refresh()
+        return antigravity.state
+    }
+
+    override fun checkAntigravity() = antigravity.refresh()
+
+    override fun setUpAntigravity() = antigravity.open()
+
+    override fun openAntigravityDownload() = WindowsPlatform.openUrl("https://antigravity.google/product/antigravity-cli")
 
     override fun openLogsDir() {
         WindowsPlatform.openDirectory(CompanionPaths.logsDir())

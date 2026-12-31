@@ -25,6 +25,8 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import platform.windows.CREATE_NEW_CONSOLE
 import platform.windows.CREATE_NO_WINDOW
 import platform.windows.CREATE_UNICODE_ENVIRONMENT
 import platform.windows.CloseHandle
@@ -122,6 +124,24 @@ object WindowsProcesses : ProcessPlatform {
         }
         CloseHandle(info.hThread)
         WindowsProcess(info.hProcess, ourIn.value, ourOut.value)
+    }
+
+    /** Opens [exe] in a console window for the person at the PC. Returns when the program has ended. */
+    suspend fun runInWindow(exe: String, args: List<String>, dir: String) {
+        val process = memScoped {
+            val startup = alloc<STARTUPINFOW>()
+            startup.cb = sizeOf<STARTUPINFOW>().toUInt()
+            val info = alloc<PROCESS_INFORMATION>()
+            if (CreateProcessW(exe, commandLine(exe, args).wcstr.ptr, null, null, 0, CREATE_NEW_CONSOLE.toUInt(), null, dir, startup.ptr, info.ptr) == 0) {
+                error("$exe did not start (error ${GetLastError()})")
+            }
+            CloseHandle(info.hThread)
+            info.hProcess
+        }
+        withContext(Dispatchers.IO) {
+            WaitForSingleObject(process, INFINITE)
+            CloseHandle(process)
+        }
     }
 
     override fun isRunning(pid: Int, exeName: String): Boolean = memScoped {

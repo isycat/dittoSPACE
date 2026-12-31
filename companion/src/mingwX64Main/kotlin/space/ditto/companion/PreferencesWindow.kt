@@ -78,6 +78,8 @@ import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
 import platform.windows.WS_CLIPCHILDREN
 import platform.windows.WS_OVERLAPPEDWINDOW
+import space.ditto.companion.wake.AntigravitySetup
+import space.ditto.companion.wake.AntigravityState
 
 enum class PrefsPage(val id: String, val title: String) {
     GENERAL("general", "General"),
@@ -95,6 +97,12 @@ interface PreferencesCallbacks {
     fun openServer(server: ServerProfile)
     fun openLogsDir()
     fun unpair()
+
+    /** Whether Google's program is ready. The first call starts looking. */
+    fun antigravityState(): AntigravityState
+    fun checkAntigravity()
+    fun setUpAntigravity()
+    fun openAntigravityDownload()
 }
 
 /**
@@ -809,6 +817,15 @@ object PreferencesWindow {
             "Temporarily hold local AI wake delivery without changing server settings.",
             cfg.ai.paused, outHits,
         ) { ai { it.copy(paused = !it.paused) } }
+        // Hidden until the wake itself is built and it is known how agy shows that it is ready.
+        if (AntigravitySetup.READY.isNotEmpty()) {
+            y = drawSwitchRow(
+                c, l, y, "ai:antigravity_cloud", "Antigravity cloud wakes",
+                "Wake robots whose conversations run in Google's cloud, through Google's own program on this PC.",
+                cfg.ai.antigravityCloud, outHits,
+            ) { ai { it.copy(antigravityCloud = !it.antigravityCloud) } }
+            if (cfg.ai.antigravityCloud) y = drawAntigravitySetup(c, l, y, r, cb, outHits)
+        }
 
         val cooldowns = listOf(5, 10, 15, 30)
         val ctl = drawName(c, l, y, "Quiet cooldown", "Minutes to stay quiet after exiting a game.", outHits)
@@ -840,6 +857,40 @@ object PreferencesWindow {
         value("Codex CLI", cfg.ai.codex.exe.ifBlank { "default on PATH" })
         y += c.s(ROW_DP)
         value("Claude dirs", cfg.ai.claudeDirs.size.toString())
+    }
+
+    /** Whether Google's program can send wakes, and the buttons that get it there. */
+    private fun drawAntigravitySetup(c: GfxCanvas, l: Int, y: Int, r: Int, cb: PreferencesCallbacks, outHits: MutableList<RectHit>): Int {
+        val state = cb.antigravityState()
+        val at = drawName(
+            c, l, y, "Antigravity CLI",
+            "Google asks a few questions once, in its own window. Close that window when it waits for a message.", outHits,
+        )
+        val (text, dot) = when (state) {
+            AntigravityState.UNKNOWN, AntigravityState.CHECKING -> "Checking…" to null
+            AntigravityState.MISSING -> "Not installed" to GdiTheme.warning
+            AntigravityState.UNFINISHED -> "Not set up" to GdiTheme.warning
+            AntigravityState.UNCLEAR -> "Couldn't check" to GdiTheme.warning
+            AntigravityState.READY -> "Ready" to GdiTheme.success
+        }
+        var x = at
+        if (dot != null) {
+            c.fillCircle(x + c.sf(4f), y + c.s(CONTROL_DP) / 2f, c.sf(4f), dot)
+            x += c.s(16)
+        }
+        c.drawText(text, x, y, r, y + c.s(CONTROL_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(c.dpi))
+        x += c.measureText(text, GdiTheme.fontBody(c.dpi)) + c.s(12)
+        val top = y - c.s((BUTTON_DP - CONTROL_DP) / 2)
+        if (state == AntigravityState.MISSING) {
+            x = drawButton(c, x, top, "ai:agy_get", "Get it from Google", outHits, icon = MaterialIcons.OPEN_IN_NEW) { cb.openAntigravityDownload() } + c.s(8)
+        }
+        if (state == AntigravityState.UNFINISHED || state == AntigravityState.UNCLEAR) {
+            x = drawButton(c, x, top, "ai:agy_setup", "Set up Antigravity", outHits) { cb.setUpAntigravity() } + c.s(8)
+        }
+        if (state == AntigravityState.MISSING || state == AntigravityState.UNCLEAR) {
+            drawButton(c, x, top, "ai:agy_check", "Check again", outHits) { cb.checkAntigravity() }
+        }
+        return y + c.s(ROW_DP + 4)
     }
 
     private fun openServerEditor(initial: ServerProfile, isNew: Boolean, cb: PreferencesCallbacks) {

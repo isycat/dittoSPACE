@@ -104,6 +104,8 @@ data class AiIntegrationConfig(
     val quiet: QuietConfig = QuietConfig(),
     val codex: CodexConfig = CodexConfig(),
     @SerialName("antigravity_agentapi") val antigravityAgentApi: String = "",
+    /** Wakes robots whose conversations run in Google's cloud, through Google's own program. Default OFF. */
+    @SerialName("antigravity_cloud") val antigravityCloud: Boolean = false,
     @SerialName("claude_dirs") val claudeDirs: Map<String, String> = emptyMap(),
     val cli: Map<String, String> = emptyMap(),
     val runtimes: List<RuntimeConfig> = emptyList(),

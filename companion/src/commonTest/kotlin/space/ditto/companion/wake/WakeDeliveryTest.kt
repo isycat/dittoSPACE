@@ -344,6 +344,11 @@ class WakeDeliveryTest {
         )
         assertEquals("https://demo.test", assertNotNull(WakeTarget.of(config, paired = true)).server)
         assertNull(WakeTarget.of(config, paired = false))
+        val cloud = config.copy(ai = config.ai.copy(antigravityCloud = true))
+        assertEquals(
+            listOf(false, true, true),
+            listOf(config to "antigravity-cloud", cloud to "antigravity-cloud", config to "codex-cloud").map { (c, route) -> WakeTarget.of(c, true)!!.offers(route) },
+        )
         assertNull(WakeTarget.of(config.copy(aiEnabled = false), paired = true))
         assertNull(WakeTarget.of(config.copy(ai = config.ai.copy(device = "")), paired = true))
     }

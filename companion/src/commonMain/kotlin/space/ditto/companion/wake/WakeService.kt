@@ -32,15 +32,22 @@ data class WakeTarget(
     val project: String,
     val database: String,
     val apiKey: String,
+    /** Whether robots in Antigravity's cloud are woken from here. */
+    val antigravityCloud: Boolean = false,
 ) {
+    /** False for a way to wake robots that the person has not turned on. */
+    fun offers(route: String): Boolean = route != ANTIGRAVITY_CLOUD || antigravityCloud
+
     companion object {
+        const val ANTIGRAVITY_CLOUD = "antigravity-cloud"
+
         /** Null when AI features are off or this PC is not paired: then nothing connects anywhere. */
         fun of(config: CompanionConfig, paired: Boolean): WakeTarget? {
             if (!config.aiEnabled || !paired) return null
             val server = config.updateServer() ?: return null
             val ai = config.ai
             if (listOf(ai.device, ai.firebase.projectId, ai.firebase.apiKey).any { it.isBlank() }) return null
-            return WakeTarget(server, ai.device, ai.firebase.projectId, ai.firebase.database, ai.firebase.apiKey)
+            return WakeTarget(server, ai.device, ai.firebase.projectId, ai.firebase.database, ai.firebase.apiKey, ai.antigravityCloud)
         }
     }
 }
@@ -93,13 +100,13 @@ class WakeService(
                         onConnected = {
                             wait = FIRST_WAIT_MS
                             log("wakes: connected")
-                            scope.launch { report(target, session, "/companion/presence", presence()) }
+                            scope.launch { report(target, session, "/companion/presence", presence(target)) }
                         },
                         onDelivery = { d ->
-                            if (d.device == target.device && d.route in senders && seen.add("${d.state} ${d.wakeId} ${d.created}")) {
+                            if (d.device == target.device && d.route in senders && target.offers(d.route) && seen.add("${d.state} ${d.wakeId} ${d.created}")) {
                                 scope.launch {
                                     when (d.state) {
-                                        Delivery.PENDING -> report(target, session, "/companion/ack", result(d, deliver(d)))
+                                        Delivery.PENDING -> report(target, session, "/companion/ack", result(target, d, deliver(d)))
                                         Delivery.READ -> if (withdraw(d)) report(target, session, "/companion/ack", withdrawn(d))
                                     }
                                 }
@@ -157,19 +164,19 @@ class WakeService(
         put("result", "withdrawn")
     }
 
-    private fun result(d: Delivery, failure: String?) = buildJsonObject {
+    private fun result(target: WakeTarget, d: Delivery, failure: String?) = buildJsonObject {
         put("wake_id", d.wakeId)
         put("result", if (failure == null) "sent" else "failed")
         put("error", failure.orEmpty())
-        put("presence", presence())
+        put("presence", presence(target))
     }
 
-    private fun presence() = buildJsonObject {
+    private fun presence(target: WakeTarget) = buildJsonObject {
         put("state", if (paused) "paused" else "online")
         put("version", version)
         putJsonObject("quiet") { put("on", false) }
         // The server sends nothing by a way that this version does not know.
-        putJsonArray("routes") { senders.keys.forEach { add(it) } }
+        putJsonArray("routes") { senders.keys.filter(target::offers).forEach { add(it) } }
     }
 
     private suspend fun report(target: WakeTarget, session: FirebaseSession, path: String, body: JsonObject) {

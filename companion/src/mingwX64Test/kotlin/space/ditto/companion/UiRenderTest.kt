@@ -24,6 +24,7 @@ import platform.windows.DestroyIcon
 import platform.windows.DrawIconEx
 import platform.windows.GdiFlush
 import platform.windows.SelectObject
+import space.ditto.companion.wake.AntigravityState
 import space.ditto.server.core.ensureDir
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.writeFileBytes
@@ -58,6 +59,10 @@ class UiRenderTest {
         override fun openServer(server: ServerProfile) = Unit
         override fun openLogsDir() = Unit
         override fun unpair() = Unit
+        override fun antigravityState() = AntigravityState.READY
+        override fun checkAntigravity() = Unit
+        override fun setUpAntigravity() = Unit
+        override fun openAntigravityDownload() = Unit
     }
 
     private fun menu(cfg: CompanionConfig = config) = TrayMenuBuilder.build(
@@ -154,6 +159,13 @@ class UiRenderTest {
                 override fun currentConfig() = config.copy(aiEnabled = false)
             }
             render("prefs-ai-off", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, off, PrefsPage.AI, false) }
+            for (state in AntigravityState.entries) {
+                val cloud = object : PreferencesCallbacks by callbacks {
+                    override fun currentConfig() = config.copy(ai = config.ai.copy(antigravityCloud = true))
+                    override fun antigravityState() = state
+                }
+                render("prefs-ai-antigravity-${state.name.lowercase()}", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, cloud, PrefsPage.AI, false) }
+            }
             val vault = config.servers.last()
             for ((name, profile) in mapOf(
                 "server-local-off" to vault,
