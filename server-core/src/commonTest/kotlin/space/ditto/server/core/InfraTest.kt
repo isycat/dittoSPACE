@@ -55,6 +55,7 @@ class InfraTest {
                         authDomain = "dittospace.example.com",
                         database = "dittospace",
                         providers = listOf("google.com"),
+                        authDomains = listOf("space.example.com"),
                         board = "dittospace",
                         boardName = "dittoSPACE",
                     ),
@@ -68,6 +69,7 @@ class InfraTest {
         assertEquals(HttpStatusCode.OK, cfg.status)
         assertTrue(cfg.bodyAsText().contains("window.DITTOSPACE_CONFIG ="))
         assertTrue(cfg.bodyAsText().contains("dittospace.example.com"))
+        assertTrue(cfg.bodyAsText().contains(""""authDomains":["space.example.com"]"""))
 
         val gz = client.get("/app.js") {
             header(HttpHeaders.AcceptEncoding, "gzip, deflate")

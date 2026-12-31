@@ -30,6 +30,21 @@ Firebase Hosting serves the website on your domain and passes everything else on
    ```
 5. If GitHub was already connected, change the webhook URL on the page of each GitHub App to `<your address>/github/webhook`.
 
+## Sign in on your own address
+
+Google and GitHub tell people which address they sign in to. That is `<project>.firebaseapp.com`, until you change it. This
+needs Firebase Hosting (see "Your own domain"). Do the first three steps before the last one, or sign-in stops working.
+
+1. At `https://console.cloud.google.com/auth/clients?project=<project>`, open the web client and add
+   `https://<your address>/__/auth/handler` to **Authorized redirect URIs**. Keep the old one.
+2. If you use GitHub sign-in, add the same address as another callback URL of your GitHub OAuth App.
+3. At `https://console.firebase.google.com/project/<project>/authentication/settings`, check that your address is under
+   **Authorized domains**.
+4. Set `sign_in_domains` in `~/.dittospace/deploy.yaml` to your address, without `https://`, and publish the website again.
+   If the server answers `/config.js` on that address, set `DS_SIGN_IN_DOMAINS` there too (`extra_settings` in `terraform.tfvars`).
+
+If another service passes a second address on to the website, list both. It must pass on `/__/auth/` as well, without a redirect.
+
 ## Build the image yourself
 
 ```bash

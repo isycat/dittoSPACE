@@ -39,11 +39,16 @@ const site = await call("GET", `projects/${PROJECT}/sites/${need("hosting_site")
 if (!site.appId) throw new Error(`Hosting site ${need("hosting_site")} has no linked web app`);
 const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/${PROJECT}/webApps/${site.appId}/config`);
 
+// Addresses that sign people in themselves instead of through <project>.firebaseapp.com.
+const signInDomains = (settings.sign_in_domains || "").split(/[\s,;]+/).filter(Boolean);
+for (const d of signInDomains) if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)) throw new Error(`sign_in_domains in ${settingsFile}: "${d}" is not a plain domain such as space.example.com`);
+
 // Same shape as the config.js the server serves (server-core).
 const config = {
   firebase: { apiKey: app.apiKey, authDomain: app.authDomain, projectId: app.projectId },
   database: need("firestore_db"), providers: (settings.auth_providers || "google").split(/[\s,;]+/).filter(Boolean),
   project: need("default_project"), projectName: need("default_project_name"), privacy: !!settings.privacy_contact,
+  ...(signInDomains.length ? { authDomains: signInDomains } : {}),
 };
 const files = new Map(); // path -> gzipped content
 for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
@@ -67,7 +72,7 @@ const csp = [
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' https: data: blob:",
   "connect-src 'self' https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://www.googleapis.com",
-  `frame-src ${authFrameHost} https://accounts.google.com`,
+  `frame-src ${signInDomains.length ? "'self' " : ""}${authFrameHost} https://accounts.google.com`,
   "object-src 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",

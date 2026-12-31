@@ -349,6 +349,7 @@ class CoreRuntime(
                         .split(Regex("[,;\\s]+"))
                         .map { it.trim() }
                         .filter { it.isNotEmpty() },
+                    authDomains = env("DS_SIGN_IN_DOMAINS").split(Regex("[,;\\s]+")).filter { it.isNotEmpty() },
                     board = env("DS_BOARD"),
                     boardName = env("DS_BOARD_NAME"),
                     privacy = privacyContact.isNotEmpty(),

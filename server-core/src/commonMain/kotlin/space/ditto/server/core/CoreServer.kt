@@ -35,7 +35,7 @@ const val HTML_CONTENT_SECURITY_POLICY =
         "font-src 'self' data: https://fonts.gstatic.com; " +
         "img-src 'self' https: data: blob:; " +
         "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com; " +
-        "frame-src https://*.firebaseapp.com https://*.web.app https://accounts.google.com; " +
+        "frame-src 'self' https://*.firebaseapp.com https://*.web.app https://accounts.google.com; " +
         "object-src 'none'; " +
         "base-uri 'none'; " +
         "frame-ancestors 'none'; " +

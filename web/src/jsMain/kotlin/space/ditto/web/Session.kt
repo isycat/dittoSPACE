@@ -33,7 +33,16 @@ import kotlin.js.json
  */
 object Config {
     private val c: dynamic = window.asDynamic().DITTOSPACE_CONFIG
-    val firebase: dynamic = c.firebase
+
+    /**
+     * Firebase signs in through `<project>.firebaseapp.com` by default, and Google shows that address to the person.
+     * On an address listed in `authDomains`, sign-in stays on the address that is open: `/__/auth/` is served there too.
+     */
+    val firebase: dynamic = run {
+        val own = window.location.host
+        if ((c.authDomains as Array<String>?)?.contains(own) == true) js("Object").assign(js("({})"), c.firebase, json("authDomain" to own))
+        else c.firebase
+    }
 
     /** Firestore database id. The emulator seed uses the default database. */
     val database: String = (c.database as String?) ?: "(default)"

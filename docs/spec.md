@@ -42,6 +42,7 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 | `DS_OWNER_ID`, `DS_OWNER_NAME`, `DS_OWNER_GOOGLE` | the first owner. The only member until the data repo has a `config/members.yaml`; `/github/setup` writes it | env |
 | `DS_DATA_APP_SECRET`, `DS_EVENTS_APP_SECRET` | `projects/<project>/secrets/<name>`. The server saves the GitHub Apps that the owner makes from its pages there | env |
 | `DS_SEARCH_ENGINES` | `false`. Search engines and other crawlers are asked to stay away unless this is `true` | env, `search_engines` in `deploy.yaml` |
+| `DS_SIGN_IN_DOMAINS` | `space.example.com`. Addresses that sign people in themselves instead of through `<project>.firebaseapp.com`. Firebase Hosting has to serve them, because the server has no `/__/auth/` | env, `sign_in_domains` in `deploy.yaml` |
 | `DS_PRIVACY_CONTACT` | `Example Ltd (privacy@example.com)`. Who runs the site, shown at `/privacy`. While it is empty that page leaves it out, and the sign-in page has no link to it | env, `privacy_contact` in `deploy.yaml` |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
