@@ -115,6 +115,9 @@ class PublicSiteTest {
             assertFalse("SECRET" in html.replace("SECRETLINK", ""), "$path: $html")
             assertFalse("Log" in html || "erin" in html || "guest" in html || "private-plan\"" in html, "$path: $html")
         }
+        val projects = client.get("/public").bodyAsText()
+        assertContains(projects, "Projects</h1>")
+        assertFalse("Nothing is public" in projects)
         val home = client.get("/public/alpha").bodyAsText()
         assertContains(home, "First release")
         assertContains(client.get("/public/alpha/roadmap").bodyAsText(), "Make it fast")
@@ -188,7 +191,9 @@ class PublicSiteTest {
         access.setProjectPrivate("alpha", true, "erin")
         assertEquals(HttpStatusCode.NotFound, status("/alpha"))
         now += 31_000
-        assertFalse("Alpha" in client.get("/public").bodyAsText())
+        val empty = client.get("/public").bodyAsText()
+        assertFalse("Alpha" in empty || "Projects</h1>" in empty)
+        assertContains(empty, "Nothing is public here yet.")
     }
 
     @Test

@@ -23,7 +23,8 @@ class PublicPages(
             """<a class="tc tc-project cA" href="$base/${p.id}">${mark(p, "", tile = true)}<h2>${name(p)}</h2>""" +
                 (if (p.description.isBlank()) "" else "<p>${escapeHtml(p.description)}</p>") + "</a>"
         }
-        return shell("Projects", """<h1 class="pt">Projects</h1>""" + if (cards.isEmpty()) "<p class=\"mut\">Nothing is public here yet.</p>" else "<div class=\"pubgrid\">$cards</div>")
+        if (cards.isEmpty()) return shell("dittoSPACE", EMPTY)
+        return shell("Projects", """<h1 class="pt">Projects</h1><div class="pubgrid">$cards</div>""")
     }
 
     suspend fun project(p: ProjectDto): String {
@@ -172,8 +173,13 @@ class PublicPages(
     companion object {
         private val TWO_PARTS = Regex("^[a-z]+(?=[A-Z0-9])")
         private val STYLES = listOf("font", "tokens", "app", "web", "parts", "public")
-        private const val BRACKETS = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">" +
+        private const val BRACKETS_SHAPE = " fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">" +
             "<path class=\"bl\" d=\"M9 4.5H5.5v15H9\"/><path class=\"br\" d=\"M15 4.5h3.5v15H15\"/></svg>"
+        private const val BRACKETS = "<svg viewBox=\"0 0 24 24\"$BRACKETS_SHAPE"
+
+        /** The head of a project's page, for the product itself, while no project is on the site. */
+        private const val EMPTY = "<div class=\"glow\"><i></i></div><div class=\"pubhero own\"><div class=\"art own\"><svg viewBox=\"4.45 2 20 20\"$BRACKETS_SHAPE</div>" +
+            "<div><h1><span class=\"mark clear\">$BRACKETS</span><span class=\"pname\">ditto<b>SPACE</b></span></h1><p>Nothing is public here yet.</p></div></div>"
 
         /** Browsers keep the script for long, so its address changes with what is in it. */
         val VERSION: String = shortHash(PUBLIC_JS)

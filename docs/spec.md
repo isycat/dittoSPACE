@@ -448,7 +448,7 @@ Each project has a wiki space, and `_shared` is for pages about everything.
 - **Everything else is the same "Page not found"**: unknown, private, switched off and not public can't be told apart. A link to such a page, item or person is plain text, as it was written.
 - **Pictures** open only while a public page or item shows them. Pictures from other sites are links.
 - **Project page:** the first 8 roadmap entries that aren't done, those in progress first, the public wiki pages, and public items that belong to none of these entries. When every entry is done, the 8 done last.
-- **Look:** the website's stylesheets plus `css/public.css`. A name such as `dataHub`, small letters and then a capital or digit, is written in two weights.
+- **Look:** the website's stylesheets plus `css/public.css`. While no project is on the site, `/public` shows the product's own mark and name and "Nothing is public here yet." A name such as `dataHub`, small letters and then a capital or digit, is written in two weights.
 - **Logo:** `logo: config/logos/<file>` in `projects.yaml`, a transparent png, webp or svg of at most 1 MB under `config/`. It stands in the bar and large on the project's page. Without one the icon stands there. The cards on `/public` always show the icon.
 - **Readmes:** `/public/<project>/roadmap-dark.svg` and `roadmap-light.svg` are the same entries as one picture without scripts. Settings › Projects › Roadmap picture copies the HTML for a readme.
 - **On the website:** the switch is in Settings › Projects and asks first, with the numbers and a link to the preview. An item's menu has "Show on the public site" for who may, while its project is on the site.

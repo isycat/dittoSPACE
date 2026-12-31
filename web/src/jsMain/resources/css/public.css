@@ -127,3 +127,21 @@ html:has(> .pub) { height: auto; }
 .pub .mdx img { max-width: 100%; height: auto; }
 .pub .pubcols.one { grid-template-columns: minmax(0, 1fr); }
 .pub .pubhero .mark { line-height: 1; } .pub .pubhero .mark:not(.clear, .pic) { font-size: 28px; }
+
+/* One column for the bar, the pages and the foot, in any window: 1280, or the window less 24 at each side. */
+.pub { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+.pub main, .pub main.wide { box-sizing: border-box; width: 100%; max-width: 1328px; }
+.pub footer { box-sizing: border-box; width: 100%; max-width: 1328px; margin: auto auto 0; }
+@media (min-width: 600px) {
+  .pub .top { padding-inline: max(24px, calc(50% - 640px)); }
+  .pub .top > .mark.logo { margin-left: -12px; }
+}
+@media (min-width: 900px) { .pub .glow img { left: max(-90px, calc(50% - 800px)); } }
+
+/* /public without a project: the head of a project page, for dittoSPACE itself. */
+.pub .pubhero .art.own { color: #976eff; } .pub .pubhero .art.own svg { display: block; width: 100%; height: 100%; }
+.pub .pubhero.own h1 .mark { color: #976eff; margin-left: -8px; }
+.pub .glow i { position: absolute; left: max(-90px, calc(50% - 800px)); top: -20px; width: 600px; height: 520px; background: radial-gradient(closest-side, #976eff 30%, transparent); filter: blur(96px) saturate(1.5); opacity: .6; }
+[data-theme="light"] .pub .glow i { display: none; }
+@media (max-width: 899px) { .pub .glow i { left: auto; right: -6%; top: -40px; } }
+@media (max-width: 599px) { .pub .glow i { width: 340px; height: 320px; right: -90px; top: 20px; filter: blur(64px) saturate(1.5); } }
