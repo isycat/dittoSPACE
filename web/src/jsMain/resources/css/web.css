@@ -106,6 +106,7 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 .onerobot { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px; border-radius: 8px; color: var(--mut); font-size: 12px; line-height: 20px; }
 .onerobot:is(:hover, [aria-expanded=true]) { background: var(--hov); }
 .pagehead.boardhead { margin-bottom: 8px; flex-wrap: nowrap; }
+.boardhead > .anchor:has(> .onerobot) { margin: 0 -4px; } .boardhead .onerobot { padding: 0 4px; } /* the gaps are measured to the picture and name, which have no border */
 @media (max-width: 1080px) {
   .boardhead :is(.robotsbtn, .onerobot, .sortbtn) .hide-c { display: none; }
 }
@@ -424,7 +425,7 @@ body.middlescroll, body.middlescroll * { cursor: all-scroll !important; user-sel
 .boardfade:active .boardarrow { transform: scale(.94); }
 @media (max-width: 599px) {
   .boardwrap, .app.rail-closed .boardwrap { margin: 0 -12px; }
-  .boardhead .finp { flex: 1 1 0; } .boardhead :is(.onerobot, .robotsbtn) { display: none; } /* views, filter and sort share one row */
+  .boardhead .finp { flex: 1 1 0; } .boardhead > .anchor:has(> :is(.onerobot, .robotsbtn)) { display: none; } /* views, filter and sort share one row */
   .page[data-screen="board"] .board, .app.rail-closed .page[data-screen="board"] .board { padding: 1px 12px 0; }
   .boardfade { width: 26px; }
 }
