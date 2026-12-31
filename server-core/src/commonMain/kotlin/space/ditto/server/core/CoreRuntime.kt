@@ -56,6 +56,7 @@ import space.ditto.server.core.profile.ProfileRoutes
 import space.ditto.server.core.publicsite.PublicRoutes
 import space.ditto.server.core.publicsite.PublicSite
 import space.ditto.server.core.reports.BugReportRoutes
+import space.ditto.server.core.reports.FeedbackSites
 import space.ditto.server.core.subscriptions.FirestoreSubscriptionStore
 import space.ditto.server.core.subscriptions.InMemorySubscriptionStore
 import space.ditto.server.core.subscriptions.SubscriptionRoutes
@@ -137,6 +138,7 @@ class CoreRuntime(
             val port = env("PORT", "8080").toIntOrNull() ?: 8080
             val webDir = env("DS_WEB_DIR").ifBlank { null }
             val publicUrl = env("DS_PUBLIC_URL").trimEnd('/')
+            val signInDomains = env("DS_SIGN_IN_DOMAINS").split(Regex("[,;\\s]+")).filter { it.isNotEmpty() }
             val firebaseProject = env("DS_FIREBASE_PROJECT_ID", env("DS_FIREBASE_PROJECT", env("DS_FIRESTORE_PROJECT", env("GOOGLE_CLOUD_PROJECT"))))
             val firestoreProject = env("DS_FIRESTORE_PROJECT", firebaseProject)
             val firebaseApiKey = env("DS_FIREBASE_API_KEY")
@@ -349,7 +351,7 @@ class CoreRuntime(
                         .split(Regex("[,;\\s]+"))
                         .map { it.trim() }
                         .filter { it.isNotEmpty() },
-                    authDomains = env("DS_SIGN_IN_DOMAINS").split(Regex("[,;\\s]+")).filter { it.isNotEmpty() },
+                    authDomains = signInDomains,
                     board = env("DS_BOARD"),
                     boardName = env("DS_BOARD_NAME"),
                     privacy = privacyContact.isNotEmpty(),
@@ -376,6 +378,8 @@ class CoreRuntime(
                 accessControl = accessControl,
                 publicOrigin = publicUrl,
                 limits = outsideLimits,
+                // This installation's own addresses, and the ones that were added.
+                sites = FeedbackSites(listOf(publicUrl) + signInDomains + env("DS_FEEDBACK_SITES").split(Regex("[,;\\s]+"))),
             )
             val eventsAppSecret = env("DS_EVENTS_APP_SECRET")
             val eventsAppStore = if (eventsAppSecret.isNotBlank()) {

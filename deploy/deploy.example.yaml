@@ -13,6 +13,7 @@ image_repository:                  # where deploy.mjs sends server images: "tofu
 public_url:                        # the address people use, such as https://dittospace.example.com. Empty: the run.app address
 auth_providers: google              # sign-in buttons, comma list: google,github (github needs the GitHub provider in Firebase Auth)
 sign_in_domains:                   # your own addresses that sign people in themselves, comma list, no semicolons. Empty: Google shows my-gcp-project.firebaseapp.com. First do "Sign in on your own address" in OPTIONS.md
+feedback_sites:                    # more domains whose web apps can send feedback here, each with everything under it, comma list, no semicolons. The addresses above count already
 ai_enabled: false                  # true turns on the AI module (robots, MCP, wakes). Off, nothing of it is served or shown
 search_engines: false              # false asks search engines and other bots to stay away; true lets them list this site
 privacy_contact:                   # who runs this site and how to reach them, such as Example Ltd (privacy@example.com). Everybody can read it at /privacy, which the sign-in page links to once this is set. No ; " or #

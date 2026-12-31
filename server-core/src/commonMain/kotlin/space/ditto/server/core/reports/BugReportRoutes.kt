@@ -226,6 +226,7 @@ class BugReportRoutes(
     reportGapMillis: Long = REPORT_GAP_MILLIS,
     private val chat: ChatService? = null,
     private val limits: OutsideLimits = OutsideLimits(nowMillis = nowMillis),
+    private val sites: FeedbackSites = FeedbackSites(),
 ) {
     private val staged = linkedMapOf<String, StagedReport>()
 
@@ -241,7 +242,7 @@ class BugReportRoutes(
     @OptIn(ExperimentalEncodingApi::class)
     fun install(routing: Routing) {
         routing.post("/api/reports/stage") {
-            call.letAnySiteRead()
+            call.letFeedbackSitesRead()
             val raw = call.receiveBoundedText(MAX_STAGE_BODY_BYTES)
             if (raw == null) {
                 call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large","message":"report payload too large"}""")
@@ -515,7 +516,7 @@ class BugReportRoutes(
         }
 
         routing.post("/api/reports/stage/{token}/screenshot") {
-            call.letAnySiteRead()
+            call.letFeedbackSitesRead()
             val report = call.openReport() ?: return@post
             report.filesMutex.withLock {
                 if (report.hasScreenshot) {
@@ -537,7 +538,7 @@ class BugReportRoutes(
         }
 
         routing.post("/api/reports/stage/{token}/files") {
-            call.letAnySiteRead()
+            call.letFeedbackSitesRead()
             val report = call.openReport() ?: return@post
             val name = sanitizeSingleLine(call.request.queryParameters["name"].orEmpty(), MAX_ATTACHMENT_NAME_CHARS)
             if (name.isEmpty()) {
@@ -813,10 +814,13 @@ class BugReportRoutes(
     }
 
     /**
-     * Lets a web app on another site read the answer, refusals included. Only for handing feedback in, which needs no
+     * Lets a web app on one of [sites] read the answer, refusals included. Only for handing feedback in, which needs no
      * sign-in: reading, changing and submitting a report stay with our own page. Call it before anything can answer.
      */
-    private fun ApplicationCall.letAnySiteRead() = response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+    private fun ApplicationCall.letFeedbackSitesRead() {
+        response.header(HttpHeaders.Vary, HttpHeaders.Origin)
+        request.headers[HttpHeaders.Origin]?.takeIf(sites::allow)?.let { response.header(HttpHeaders.AccessControlAllowOrigin, it) }
+    }
 
     /** What a report was refused for. [limit] tells an app which one, [message] is for people. */
     private enum class Refusal(val limit: String, val message: String) {

@@ -157,6 +157,7 @@ run "own_domain_and_sign_in" {
     public_url      = "https://dittospace.example.com"
     hosting_site    = "my-site"
     sign_in_domains = ["dittospace.example.com", "example.com"]
+    feedback_sites  = ["example.org"]
   }
 
   assert {
@@ -171,6 +172,12 @@ run "own_domain_and_sign_in" {
       for e in google_cloud_run_v2_service.server.template[0].containers[0].env : e.value if e.name == "DS_SIGN_IN_DOMAINS"
     ]) == "dittospace.example.com,example.com"
     error_message = "the server must know the sign-in domains"
+  }
+  assert {
+    condition = one([
+      for e in google_cloud_run_v2_service.server.template[0].containers[0].env : e.value if e.name == "DS_FEEDBACK_SITES"
+    ]) == "example.org"
+    error_message = "the server must know the added feedback sites"
   }
   assert {
     condition     = keys(google_firebase_hosting_site.site) == ["website"] && google_firebase_hosting_custom_domain.site["website"].custom_domain == "dittospace.example.com"

@@ -40,9 +40,11 @@ import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.images.GcsImageStore
 import space.ditto.server.core.images.InMemoryImageStore
 import space.ditto.server.core.reports.BugReportRoutes
+import space.ditto.server.core.reports.FeedbackSites
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -58,7 +60,7 @@ class ReportFilesTest {
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("Example", "EX")
         val members = SessionVerifier { if (it == "erin") MemberPrincipal(Member(id = "erin", name = "Erin", role = "owner")) else null }
-        application { routing { BugReportRoutes(members, backlog, store, ac, nowMillis = { now }).install(this) } }
+        application { routing { BugReportRoutes(members, backlog, store, ac, nowMillis = { now }, sites = FeedbackSites(listOf("example.com"))).install(this) } }
         block(backlog)
     }
 
@@ -134,13 +136,15 @@ class ReportFilesTest {
 
     /** A web app is on another site. Its browser hides every answer that doesn't allow that, so it could not even say why it was refused. */
     @Test
-    fun otherSitesCanReadTheAnswersOfHandingFeedbackInAndNothingElse() = reportTest {
+    fun allowedSitesCanReadTheAnswersOfHandingFeedbackInAndNothingElse() = reportTest {
+        val app = "https://cad.example.com"
         fun HttpResponse.check(expected: HttpStatusCode, readable: Boolean) {
             assertEquals(expected, status)
-            assertEquals(if (readable) listOf("*") else null, headers.getAll(HttpHeaders.AccessControlAllowOrigin), "$expected")
+            assertEquals(if (readable) listOf(app) else null, headers.getAll(HttpHeaders.AccessControlAllowOrigin), "$expected")
             assertNull(headers[HttpHeaders.AccessControlAllowCredentials])
         }
-        suspend fun post(path: String, body: ByteArray) = client.post("/api/reports/stage$path") { setBody(body) }
+        suspend fun post(path: String, body: ByteArray, origin: String = app) =
+            client.post("/api/reports/stage$path") { header(HttpHeaders.Origin, origin); setBody(body) }
 
         val handedIn = post("", """{"project":"example","title":"Hello"}""".encodeToByteArray())
         handedIn.check(HttpStatusCode.Created, readable = true)
@@ -150,6 +154,9 @@ class ReportFilesTest {
         post("", ByteArray(16 * MB + 1)).check(HttpStatusCode.PayloadTooLarge, readable = true)
 
         post("/$token/files?name=a.txt", byteArrayOf(1)).check(HttpStatusCode.Created, readable = true)
+        val elsewhere = post("/$token/files", byteArrayOf(1), origin = "https://evil.example")
+        elsewhere.check(HttpStatusCode.BadRequest, readable = false)
+        assertEquals(HttpHeaders.Origin, elsewhere.headers[HttpHeaders.Vary])
         assertEquals("application/octet-stream", store.get(store.list("feedback/").single().path)?.first, "sent without a type")
         post("/$token/files", byteArrayOf(1)).check(HttpStatusCode.BadRequest, readable = true)
         post("/$token/files?name=b.bin", ByteArray(25 * MB + 1)).check(HttpStatusCode.PayloadTooLarge, readable = true)
@@ -158,10 +165,27 @@ class ReportFilesTest {
         post("/$token/screenshot", png).check(HttpStatusCode.Created, readable = true)
         post("/$token/screenshot", png).check(HttpStatusCode.Conflict, readable = true)
 
-        client.get("/api/reports/stage/$token").check(HttpStatusCode.OK, readable = false)
-        client.get("/api/reports/stage/$token/screenshot").check(HttpStatusCode.OK, readable = false)
-        client.delete("/api/reports/stage/$token/files/unknown").check(HttpStatusCode.NotFound, readable = false)
+        client.get("/api/reports/stage/$token") { header(HttpHeaders.Origin, app) }.check(HttpStatusCode.OK, readable = false)
+        client.get("/api/reports/stage/$token/screenshot") { header(HttpHeaders.Origin, app) }.check(HttpStatusCode.OK, readable = false)
+        client.delete("/api/reports/stage/$token/files/unknown") { header(HttpHeaders.Origin, app) }.check(HttpStatusCode.NotFound, readable = false)
         submit(token).check(HttpStatusCode.Created, readable = false)
+    }
+
+    @Test
+    fun onlyTheListedSitesAndWhatIsUnderThemCount() {
+        val sites = FeedbackSites(listOf("https://space.example.com/path", "Example.org", "my-site.web.app", "tools", ""))
+        for (yes in listOf("https://space.example.com", "https://a.b.space.example.com", "https://example.org", "https://cad.example.org:8443", "https://my-site.web.app")) {
+            assertTrue(sites.allow(yes), yes)
+        }
+        for (no in listOf(
+            "http://example.org", "https://example.com", "https://cad.example.com", "https://evil-example.org", "https://example.org.evil.com",
+            "https://web.app", "https://other.web.app", "https://x.tools", "https://example.org@evil.com", "https://example.org/", "https://evil.com/.example.org",
+            "null", "", "http://localhost:8080",
+        )) assertFalse(sites.allow(no), no)
+        assertFalse(FeedbackSites().allow("https://example.org"))
+        val local = FeedbackSites(listOf("http://localhost:8080"))
+        assertTrue(local.allow("http://localhost:9001"))
+        assertFalse(local.allow("https://x.localhost"))
     }
 
     @Test

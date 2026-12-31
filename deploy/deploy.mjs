@@ -39,7 +39,7 @@ const settings = loadSettings();
 const project = settings.need("gcp_project"), region = settings.need("region"), site = settings.need("hosting_site");
 const hostOf = (url) => (URL.canParse(url) ? new URL(url).hostname : undefined);
 hideInLog(...[project, site, settings.values.state_bucket, settings.values.data_repo].filter((v) => v !== SERVICE),
-  settings.values.privacy_contact, ...(settings.values.sign_in_domains ?? "").split(/[\s,;]+/), ...["web_url", "public_url", "mcp_url"].map((k) => hostOf(settings.values[k])));
+  settings.values.privacy_contact, ...["sign_in_domains", "feedback_sites"].flatMap((k) => (settings.values[k] ?? "").split(/[\s,;]+/)), ...["web_url", "public_url", "mcp_url"].map((k) => hostOf(settings.values[k])));
 const where = [`--project=${project}`, `--region=${region}`];
 /** A fresh token for each use, because a deploy can outlast one. It is never logged. */
 const accessToken = async (run) => (await run("gcloud", ["auth", "print-access-token"], { secret: true })).trim();
@@ -182,6 +182,7 @@ async function up([directory, manifestSha]) {
       const fresh = await steps.step("Start the new server without visitors", 8 * 60, async ({ run }) => {
         const env = ["ai_enabled", "search_engines", "privacy_contact"].filter((k) => settings.values[k]).map((k) => `DS_${k.toUpperCase()}=${settings.values[k]}`);
         env.push(`DS_SIGN_IN_DOMAINS=${settings.values.sign_in_domains ?? ""}`); // also when empty, so that it can be turned off
+        env.push(`DS_FEEDBACK_SITES=${settings.values.feedback_sites ?? ""}`);
         await run("gcloud", ["run", "deploy", SERVICE, ...where, `--image=${repository}@${pack.image}`, "--no-traffic", `--tag=${TAG}`,
           `--update-labels=${LABEL.commit}=${pack.commit},${LABEL.previous}=${live.name},${LABEL.website}=${website}`,
           `--update-env-vars=^;^${env.join(";")}`]);

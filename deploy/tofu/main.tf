@@ -273,6 +273,7 @@ resource "google_cloud_run_v2_service" "server" {
           DS_SEARCH_ENGINES      = tostring(var.search_engines)
           DS_PRIVACY_CONTACT     = var.privacy_contact
           DS_SIGN_IN_DOMAINS     = join(",", var.sign_in_domains)
+          DS_FEEDBACK_SITES      = join(",", var.feedback_sites)
           DS_UPDATE_GCS          = "${google_storage_bucket.files.name}/companion-releases/"
         }, var.ai_enabled ? { DS_WAKE_SECRET = "projects/${var.project}/secrets/dittospace-wake-tokens" } : {}, var.extra_settings)
         content {

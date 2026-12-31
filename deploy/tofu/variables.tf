@@ -91,6 +91,16 @@ variable "sign_in_domains" {
   }
 }
 
+variable "feedback_sites" {
+  type        = list(string)
+  default     = []
+  description = "More domains whose web apps can send feedback here, each with everything under it, such as [\"example.com\"]. The addresses dittoSPACE runs on count already."
+  validation {
+    condition     = alltrue([for d in var.feedback_sites : can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", d))])
+    error_message = "Write plain domains, without https:// and without a path."
+  }
+}
+
 variable "hosting_site" {
   type        = string
   default     = ""
