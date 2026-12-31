@@ -158,6 +158,7 @@ run "own_domain_and_sign_in" {
     hosting_site    = "my-site"
     sign_in_domains = ["dittospace.example.com", "example.com"]
     feedback_sites  = ["example.org"]
+    trusted_proxies = ["203.0.113.0/24=X-Client-Address", "2001:db8::/32=X-Client-Address"]
     main_url        = "https://example.com/space/"
   }
 

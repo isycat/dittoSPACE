@@ -111,6 +111,16 @@ variable "feedback_sites" {
   }
 }
 
+variable "trusted_proxies" {
+  type        = list(string)
+  default     = []
+  description = "Networks in front of the server and the header each one names the visitor in, such as [\"203.0.113.0/24=X-Client-Address\"]. First read \"Limits behind a proxy\" in deploy/OPTIONS.md."
+  validation {
+    condition     = alltrue([for p in var.trusted_proxies : can(cidrhost(split("=", p)[0], 0)) && can(regex("^[^=]+=[A-Za-z0-9-]+$", p))])
+    error_message = "Write each as range=header, such as 203.0.113.0/24=X-Client-Address."
+  }
+}
+
 variable "hosting_site" {
   type        = string
   default     = ""

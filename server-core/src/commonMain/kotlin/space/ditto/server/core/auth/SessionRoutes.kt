@@ -32,7 +32,7 @@ import space.ditto.server.core.CoreJson
 import space.ditto.server.core.OutsideRefusal
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.receiveBoundedText
-import space.ditto.server.core.reports.clientAddress
+import space.ditto.server.core.clientAddress
 import space.ditto.server.core.respondOutsideRefusal
 
 private const val SESSION_DAYS = 14

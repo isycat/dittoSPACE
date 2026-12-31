@@ -220,6 +220,8 @@ data class CoreServerConfig(
     val searchEngines: Boolean = false,
     /** Null when this installation has one address. */
     val mainAddress: MainAddress? = null,
+    /** Null when nobody named any, see [clientAddress]. */
+    val trustedProxies: TrustedProxies? = null,
     val embeddedWebReader: ((String) -> ByteArray?)? = null,
     val requestLimit: (String) -> Duration = ::requestLimit,
 )
@@ -246,6 +248,7 @@ fun Application.configureCoreServer(
     if (!config.searchEngines && pluginOrNull(HideFromSearchPlugin) == null) {
         install(HideFromSearchPlugin)
     }
+    config.trustedProxies?.let { attributes.put(TrustedProxiesKey, it) }
     config.mainAddress?.let { install(toMainAddress(it)) }
     installRequestLimit(config.requestLimit)
     val pluginNames = plugins.flatMap { it.reportedNames }

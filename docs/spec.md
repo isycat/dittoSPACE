@@ -45,6 +45,7 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 | `DS_SEARCH_ENGINES` | `false`. Search engines and other crawlers are asked to stay away unless this is `true` | env, `search_engines` in `deploy.yaml` |
 | `DS_SIGN_IN_DOMAINS` | `space.example.com`. Addresses that sign people in themselves instead of through `<project>.firebaseapp.com`. Firebase Hosting has to serve them, because the server has no `/__/auth/` | env, `sign_in_domains` in `deploy.yaml` |
 | `DS_FEEDBACK_SITES` | `example.com`. More sites whose web apps can hand in feedback, each with everything under it. The addresses this installation runs on count without it (§5.7) | env, `feedback_sites` in `deploy.yaml` |
+| `DS_TRUSTED_PROXIES` | `203.0.113.0/24=X-Client-Address`. Networks in front of the server, and the header each names the visitor in, for the limits that go by address. A header counts only from its own network. Empty: `Fastly-Client-IP`, or else the last address in `X-Forwarded-For` | env, `trusted_proxies` in `deploy.yaml` |
 | `DS_PRIVACY_CONTACT` | `Example Ltd (privacy@example.com)`. Who runs the site, shown at `/privacy`. While it is empty that page leaves it out, and the sign-in page has no link to it | env, `privacy_contact` in `deploy.yaml` |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |

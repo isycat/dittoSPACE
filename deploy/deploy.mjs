@@ -184,6 +184,7 @@ async function up([directory, manifestSha]) {
         const env = ["ai_enabled", "search_engines", "privacy_contact"].filter((k) => settings.values[k]).map((k) => `DS_${k.toUpperCase()}=${settings.values[k]}`);
         env.push(`DS_MAIN_URL=${main?.url ?? ""}`);
         env.push(`DS_SIGN_IN_DOMAINS=${settings.values.sign_in_domains ?? ""}`); // also when empty, so that it can be turned off
+        env.push(`DS_TRUSTED_PROXIES=${(settings.values.trusted_proxies ?? "").split(/[\s,;]+/).filter(Boolean).join(",")}`);
         env.push(`DS_FEEDBACK_SITES=${settings.values.feedback_sites ?? ""}`);
         await run("gcloud", ["run", "deploy", SERVICE, ...where, `--image=${repository}@${pack.image}`, "--no-traffic", `--tag=${TAG}`,
           `--update-labels=${LABEL.commit}=${pack.commit},${LABEL.previous}=${live.name},${LABEL.website}=${website}`,

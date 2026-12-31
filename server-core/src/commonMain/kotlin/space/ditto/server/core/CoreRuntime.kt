@@ -346,6 +346,7 @@ class CoreRuntime(
                 webDir = webDir,
                 searchEngines = envFlag("DS_SEARCH_ENGINES"),
                 mainAddress = mainAddress,
+                trustedProxies = TrustedProxies.of(env("DS_TRUSTED_PROXIES")),
                 clientConfig = ClientConfig(
                     projectId = firebaseProject,
                     apiKey = firebaseApiKey,

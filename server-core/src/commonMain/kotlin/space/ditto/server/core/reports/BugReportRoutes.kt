@@ -29,6 +29,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import space.ditto.core.FeedbackType
 import space.ditto.core.FeedbackVibe
+import space.ditto.server.core.clientAddress
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.OutsideLimits
 import space.ditto.server.core.OutsideRefusal

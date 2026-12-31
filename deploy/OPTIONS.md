@@ -58,6 +58,22 @@ webhooks stay at `public_url`, because many programs don't follow a redirect or 
 Everybody signs in once more, because a browser keeps sign-ins per address. To go back, empty `main_url` and deploy again.
 Browsers don't remember the redirect; a page of the public site can keep it for five minutes.
 
+## Limits behind a proxy
+
+Some limits for people who aren't signed in go by network address: one report in 30 seconds, new accounts, and downloads. With
+Firebase Hosting alone visitors are told apart without a setting, but somebody who calls the server's own `run.app` address can
+make up an address; the setting closes that too. When another network, such as Cloudflare, passes requests on to Hosting, the
+server sees that network's address, and everybody behind it shares these limits.
+
+`trusted_proxies` names every network on the way, as `range=header`, in any order:
+```yaml
+trusted_proxies: 203.0.113.0/24=Fastly-Client-IP, 198.51.100.0/24=X-Client-Address
+```
+The server starts at the address that connected to it. If that is in one of the ranges, it goes on with the address in that
+network's header, and so on. Headers from any other address are ignored, so nobody can make one up. List all networks, starting
+with the addresses Hosting connects from (`remoteIp` in the server's request log), or everybody shares the limits. Never list a
+range where others can rent servers.
+
 ## Build the image yourself
 
 ```bash
