@@ -25,6 +25,7 @@ import space.ditto.server.core.auth.resolveMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.images.ImageStore
+import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.respondStored
 import space.ditto.server.core.respondOutsideRefusal
 
@@ -179,8 +180,9 @@ class PublicRoutes(
         if (!site.showsPicture(project, name)) return notFound()
         val path = "img/$name"
         val first = images.getChunk(path, 0L) ?: return notFound()
-        val type = first.contentType.substringBefore(';').trim().lowercase()
-        if (!SecurityValidators.isAllowedImageMime(type)) return notFound()
+        // A picture that came with feedback may have been sent without its type.
+        val type = first.contentType.substringBefore(';').trim().lowercase().takeIf(SecurityValidators::isAllowedImageMime)
+            ?: ImagesRoutes.sniffImage(first.bytes)?.second ?: return notFound()
         limits.download("the public site", first.total)
         keep()
         call.respondStored(images, path, first, ContentType.parse(type))

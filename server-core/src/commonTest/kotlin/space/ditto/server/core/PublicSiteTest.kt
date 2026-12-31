@@ -82,7 +82,7 @@ class PublicSiteTest {
             wiki.putPage("alpha", "public/more/deep", "Deep text", "erin")
             wiki.putPage("alpha", "private-plan", "Plan SECRET ![x](/img/$otherPicture)", "erin", title = "Plan SECRET")
             wiki.putPage("alpha", "publicity", "Not under it SECRET", "erin", title = "Publicity SECRET")
-            for (p in listOf(shownPicture, otherPicture)) images.put("img/$p", "image/png", png)
+            for (p in listOf(shownPicture, otherPicture)) images.put("img/$p", "application/octet-stream", png)
         }
 
         suspend fun item(title: String, state: String, body: String, roadmap: String = "", public: Boolean = true): String {

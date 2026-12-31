@@ -132,6 +132,38 @@ class ReportFilesTest {
         assertEquals(HttpStatusCode.Created, submit(token).status)
     }
 
+    /** A web app is on another site. Its browser hides every answer that doesn't allow that, so it could not even say why it was refused. */
+    @Test
+    fun otherSitesCanReadTheAnswersOfHandingFeedbackInAndNothingElse() = reportTest {
+        fun HttpResponse.check(expected: HttpStatusCode, readable: Boolean) {
+            assertEquals(expected, status)
+            assertEquals(if (readable) listOf("*") else null, headers.getAll(HttpHeaders.AccessControlAllowOrigin), "$expected")
+            assertNull(headers[HttpHeaders.AccessControlAllowCredentials])
+        }
+        suspend fun post(path: String, body: ByteArray) = client.post("/api/reports/stage$path") { setBody(body) }
+
+        val handedIn = post("", """{"project":"example","title":"Hello"}""".encodeToByteArray())
+        handedIn.check(HttpStatusCode.Created, readable = true)
+        val token = handedIn.json().text("token")
+        post("", """{"title":"Again"}""".encodeToByteArray()).check(HttpStatusCode.TooManyRequests, readable = true)
+        post("", "{".encodeToByteArray()).check(HttpStatusCode.BadRequest, readable = true)
+        post("", ByteArray(16 * MB + 1)).check(HttpStatusCode.PayloadTooLarge, readable = true)
+
+        post("/$token/files?name=a.txt", byteArrayOf(1)).check(HttpStatusCode.Created, readable = true)
+        assertEquals("application/octet-stream", store.get(store.list("feedback/").single().path)?.first, "sent without a type")
+        post("/$token/files", byteArrayOf(1)).check(HttpStatusCode.BadRequest, readable = true)
+        post("/$token/files?name=b.bin", ByteArray(25 * MB + 1)).check(HttpStatusCode.PayloadTooLarge, readable = true)
+        post("/unknown/files?name=a.txt", byteArrayOf(1)).check(HttpStatusCode.NotFound, readable = true)
+        post("/$token/screenshot", byteArrayOf(1)).check(HttpStatusCode.BadRequest, readable = true)
+        post("/$token/screenshot", png).check(HttpStatusCode.Created, readable = true)
+        post("/$token/screenshot", png).check(HttpStatusCode.Conflict, readable = true)
+
+        client.get("/api/reports/stage/$token").check(HttpStatusCode.OK, readable = false)
+        client.get("/api/reports/stage/$token/screenshot").check(HttpStatusCode.OK, readable = false)
+        client.delete("/api/reports/stage/$token/files/unknown").check(HttpStatusCode.NotFound, readable = false)
+        submit(token).check(HttpStatusCode.Created, readable = false)
+    }
+
     @Test
     fun oneReportEveryThirtySecondsPerPersonOrAddress() = reportTest {
         val first = staged()

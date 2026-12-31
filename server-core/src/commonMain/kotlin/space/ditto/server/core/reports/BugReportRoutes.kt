@@ -201,9 +201,9 @@ private data class StagedReport(
 private fun StagedAttachment.byteSize(): Long = text?.encodeToByteArray()?.size?.toLong() ?: 0L
 
 /**
- * Browser-mediated feedback intake (bugs, feature requests, questions, anything else) for desktop apps (any project's app).
+ * Browser-mediated feedback intake (bugs, feature requests, questions, anything else) for desktop and web apps (any project's app).
  *
- * 1. The desktop app stages the report bundle via `POST /api/reports/stage` (public, bounded TTL)
+ * 1. The app stages the report bundle via `POST /api/reports/stage` (public, bounded TTL)
  *    and opens the returned review URL (`/report/{token}`) in the user's default browser.
  * 2. The browser loads `/report/{token}` on dittoSPACE's own origin (so `SameSite=Lax` `__session`
  *    cookies and Firebase Auth state apply naturally), fetches `GET /api/reports/stage/{token}` to
@@ -241,6 +241,7 @@ class BugReportRoutes(
     @OptIn(ExperimentalEncodingApi::class)
     fun install(routing: Routing) {
         routing.post("/api/reports/stage") {
+            call.letAnySiteRead()
             val raw = call.receiveBoundedText(MAX_STAGE_BODY_BYTES)
             if (raw == null) {
                 call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large","message":"report payload too large"}""")
@@ -514,6 +515,7 @@ class BugReportRoutes(
         }
 
         routing.post("/api/reports/stage/{token}/screenshot") {
+            call.letAnySiteRead()
             val report = call.openReport() ?: return@post
             report.filesMutex.withLock {
                 if (report.hasScreenshot) {
@@ -535,6 +537,7 @@ class BugReportRoutes(
         }
 
         routing.post("/api/reports/stage/{token}/files") {
+            call.letAnySiteRead()
             val report = call.openReport() ?: return@post
             val name = sanitizeSingleLine(call.request.queryParameters["name"].orEmpty(), MAX_ATTACHMENT_NAME_CHARS)
             if (name.isEmpty()) {
@@ -809,6 +812,12 @@ class BugReportRoutes(
         }
     }
 
+    /**
+     * Lets a web app on another site read the answer, refusals included. Only for handing feedback in, which needs no
+     * sign-in: reading, changing and submitting a report stay with our own page. Call it before anything can answer.
+     */
+    private fun ApplicationCall.letAnySiteRead() = response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+
     /** What a report was refused for. [limit] tells an app which one, [message] is for people. */
     private enum class Refusal(val limit: String, val message: String) {
         FILE("file", "This file is too big. One file can be up to 25 MB."),
@@ -887,7 +896,8 @@ class BugReportRoutes(
     private suspend fun storeStaged(token: String, name: String, type: String, body: ByteReadChannel, max: Long): StagedFile? {
         val id = newId()
         val path = "$STAGED_PREFIX$token/$id"
-        val safeType = runCatching { ContentType.parse(type).toString() }.getOrNull() ?: "application/octet-stream"
+        // No type at all parses as "*/*", which is not a type a file can have.
+        val safeType = runCatching { ContentType.parse(type) }.getOrNull()?.takeIf { '*' !in it.toString() }?.toString() ?: "application/octet-stream"
         val size = imageStore.putStream(path, safeType, max, body) ?: return null
         return StagedFile(id, name, safeType, size, path)
     }
