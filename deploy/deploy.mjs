@@ -57,6 +57,9 @@ async function readService(run) {
   return { service, live: { name, labels: revision.metadata.labels ?? {}, container: revision.spec.containers[0] } };
 }
 
+/** Where images go: image_repository in deploy.yaml, or else where the live image came from. */
+const imageRepository = (live) => settings.values.image_repository || live.container.image.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+
 const switchTo = (run, revision, ...more) =>
   run("gcloud", ["run", "services", "update-traffic", SERVICE, ...where, `--to-revisions=${revision}=100`, ...more]);
 
@@ -173,7 +176,7 @@ async function up([directory, manifestSha]) {
     if (live.labels[LABEL.commit] === pack.commit) {
       steps.say(`    the server runs ${short(pack.commit)} already`);
     } else {
-      const repository = live.container.image.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+      const repository = imageRepository(live);
       await steps.step("Upload the server image", 15 * 60, (s) => pushImage(s, repository, pack.image, join(work, "image")));
 
       const fresh = await steps.step("Start the new server without visitors", 8 * 60, async ({ run }) => {
@@ -216,7 +219,7 @@ async function up([directory, manifestSha]) {
     state = "The new server and website are live, the companion is not published. Run the same command again.";
 
     if (pack.companion) await steps.step("Publish the companion", 10 * 60, (s) => publishCompanion(s, { service, live }, join(work, "companion")));
-    const repo = live.container.image.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+    const repo = imageRepository(live);
     const prevDigest = live.container.image.includes("@") ? live.container.image.split("@")[1] : "";
     await steps.step("Prune old server images (keep latest 2)", 180, (s) => pruneOldImages(s, repo, [pack.image, prevDigest]));
     steps.say(`Done: ${short(pack.commit)} is live. To undo: node deploy/deploy.mjs back`);

@@ -19,9 +19,9 @@ repositories you want to see.
 
 Firebase Hosting serves the website on your domain and passes everything else on to the server.
 
-1. Set `public_url` in `terraform.tfvars` to your address and run `tofu apply`.
-2. In the [Firebase console](https://console.firebase.google.com), open **Hosting**, add a site, link it to the web app
-   "dittoSPACE", and add your custom domain. Firebase shows the DNS records to create.
+1. In `terraform.tfvars`, set `public_url` to your address and `hosting_site` to a name for the site, and run `tofu apply`.
+2. `tofu output dns_records` lists the DNS records to create at your domain's provider. It is up to date after each
+   `tofu apply`. An empty list means that nothing is left to do.
 3. Copy `deploy/deploy.example.yaml` to `~/.dittospace/deploy.yaml` and fill it in with the same project, region and site.
 4. Publish the website, now and after each update. This needs Java 21 and Node.js 22:
    ```bash
@@ -33,15 +33,14 @@ Firebase Hosting serves the website on your domain and passes everything else on
 ## Sign in on your own address
 
 Google and GitHub tell people which address they sign in to. That is `<project>.firebaseapp.com`, until you change it. This
-needs Firebase Hosting (see "Your own domain"). Do the first three steps before the last one, or sign-in stops working.
+needs Firebase Hosting (see "Your own domain"). Keep to this order, or sign-in stops working.
 
 1. At `https://console.cloud.google.com/auth/clients?project=<project>`, open the web client and add
    `https://<your address>/__/auth/handler` to **Authorized redirect URIs**. Keep the old one.
 2. If you use GitHub sign-in, add the same address as another callback URL of your GitHub OAuth App.
-3. At `https://console.firebase.google.com/project/<project>/authentication/settings`, check that your address is under
-   **Authorized domains**.
-4. Set `sign_in_domains` in `~/.dittospace/deploy.yaml` to your address, without `https://`, and publish the website again.
-   If the server answers `/config.js` on that address, set `DS_SIGN_IN_DOMAINS` there too (`extra_settings` in `terraform.tfvars`).
+3. Set `sign_in_domains = ["<your address>"]` in `terraform.tfvars`, without `https://`, and run `tofu apply`. This also
+   allows the address in Firebase Authentication.
+4. Set `sign_in_domains` in `~/.dittospace/deploy.yaml` to the same address, and publish the website again.
 
 If another service passes a second address on to the website, list both. It must pass on `/__/auth/` as well, without a redirect.
 
@@ -80,13 +79,27 @@ the tag yourself does the same. When the new version is live, the server image i
 `ghcr.io/<owner>/<repository>:1.2.0`. The companion for Windows, macOS and Linux is built, signed and attached to the
 tag's GitHub Release. To undo a deploy, run `deploy.mjs back` yourself.
 
-The workflow needs a sign-in to Google and a signing key of your own. Without the key, the server is still deployed and only
+Set it up once, when the server is running on your own domain:
+
+1. Set `deploy_repository_id` in `terraform.tfvars` to the `id` at `https://api.github.com/repos/<owner>/<repository>`, and run
+   `tofu apply`. This lets that repository's release tags deploy, without any key.
+2. Set `image_repository` in `~/.dittospace/deploy.yaml` to what `tofu output image_repository` prints.
+3. In the repository's settings on GitHub, add the secrets that `tofu output github_secrets` prints, and the secret `DEPLOY_YAML`
+   with the content of your `deploy.yaml`.
+4. The first deploy replaces a server that `deploy.mjs` didn't put there. Allow that once: set the repository variable
+   `DEPLOY_REPLACE` to the name of the running revision.
+
+From then on, releases decide which image runs, and `image` in `terraform.tfvars` is no longer used. Settings that you change
+with `tofu apply` go live with the next release. Those that are also in `deploy.yaml` must be the same in both. If you ever
+delete the server, set `deploy_repository_id = 0` until `tofu apply` has made it again.
+
+The companion also needs a signing key of your own. Without the key, the server is still deployed and only
 the companion fails.
 
 ### Old server images
 
 Every deploy adds an image to the registry. `deploy.mjs up` removes all but the newest two when you run it yourself, but
-not when it runs on GitHub. Let the registry clean up by itself. Save this as `cleanup.json`:
+not when it runs on GitHub. The registries that OpenTofu makes clean up by themselves. For one that you made yourself, save this as `cleanup.json`:
 ```json
 [
   {"name": "keep-latest-2", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 2}},
@@ -107,9 +120,13 @@ new there. It uses your live server, so what you change in the preview changes y
 needs a newer server works only after the release. A second server on the same data is not safe: each server keeps tasks,
 wiki pages and message numbers in memory and would overwrite what the other one wrote.
 
-This needs "Deploy from GitHub with a tag", "Your own domain" and a sign-in to Google of its own. In Firebase Hosting, add
-a second site. It needs no link to a web app. Add your domain for it, such as `preview.dittospace.example.com`, and also
-add that domain under **Authentication › Settings › Authorized domains**.
+This needs "Your own domain" and "Deploy from GitHub with a tag". Then set this in `terraform.tfvars`, with a free name and a
+domain of your own, and run `tofu apply`:
+```hcl
+preview = { site = "my-site-preview", domain = "preview.dittospace.example.com" }
+```
+Create the DNS records that `tofu output dns_records` lists. Add the new secrets that `tofu output github_secrets` prints, and
+the secret `PREVIEW_SITE` with the name of the site.
 
 ## Companion self-update
 

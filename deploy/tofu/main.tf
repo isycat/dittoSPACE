@@ -7,14 +7,21 @@ locals {
   url       = var.public_url != "" ? trimsuffix(var.public_url, "/") : local.run_url
   from_ghcr = startswith(var.image, "ghcr.io/")
   image     = local.from_ghcr ? "${google_artifact_registry_repository.ghcr[0].registry_uri}/${trimprefix(var.image, "ghcr.io/")}" : var.image
+  domain    = split("/", trimprefix(local.url, "https://"))[0]
   indexes   = jsondecode(file("${path.module}/../firestore.indexes.json")).indexes
+
+  # Old server images are deleted, except the newest two. A policy with "KEEP" wins over one with "DELETE".
+  keep_two_images = {
+    keep-latest-2     = { action = "KEEP", newest = 2, condition = null }
+    delete-old-images = { action = "DELETE", newest = null, condition = { tag_state = "ANY", older_than = "3600s" } }
+  }
 
   # Secrets that the server fills in by itself. Terraform only makes the empty containers.
   secrets = toset(concat(["dittospace-data-app", "dittospace-events-app"], var.ai_enabled ? ["dittospace-wake-tokens"] : []))
 }
 
 resource "google_project_service" "api" {
-  for_each = toset([
+  for_each = toset(concat([
     "artifactregistry.googleapis.com",
     "billingbudgets.googleapis.com",
     "cloudbilling.googleapis.com",
@@ -29,7 +36,8 @@ resource "google_project_service" "api" {
     "securetoken.googleapis.com",
     "serviceusage.googleapis.com",
     "storage.googleapis.com",
-  ])
+    ], local.hosting ? ["firebasehosting.googleapis.com"] : [],
+  local.github_deploy ? ["iamcredentials.googleapis.com", "sts.googleapis.com"] : []))
   service            = each.value
   disable_on_destroy = false
 }
@@ -51,12 +59,19 @@ resource "google_project_iam_custom_role" "session" {
 
 resource "google_project_iam_member" "server" {
   for_each = {
-    firestore = "roles/datastore.user"
-    session   = google_project_iam_custom_role.session.name
+    firestore = { role = "roles/datastore.user", only = "projects/${var.project}/databases/dittospace" }
+    session   = { role = google_project_iam_custom_role.session.name, only = null }
   }
   project = var.project
-  role    = each.value
+  role    = each.value.role
   member  = google_service_account.server.member
+  dynamic "condition" {
+    for_each = each.value.only[*]
+    content {
+      title      = "Only the database of dittoSPACE"
+      expression = "resource.name == \"${condition.value}\""
+    }
+  }
 }
 
 # Chat, in Firestore. Browsers read it directly, within the rules.
@@ -169,12 +184,12 @@ data "google_firebase_web_app_config" "web" {
 
 resource "google_identity_platform_config" "this" {
   project = google_firebase_project.this.project
-  authorized_domains = distinct([
+  authorized_domains = distinct(concat([
     "${var.project}.firebaseapp.com",
     "${var.project}.web.app",
     trimprefix(local.run_url, "https://"),
-    trimprefix(local.url, "https://"),
-  ])
+    local.domain,
+  ], var.sign_in_domains, local.hosting ? ["${var.hosting_site}.web.app"] : [], var.preview[*].domain))
 }
 
 # The server. An image on GitHub's registry comes in through Artifact Registry, because Cloud Run can't fetch it directly.
@@ -192,6 +207,27 @@ resource "google_artifact_registry_repository" "ghcr" {
       }
     }
   }
+  cleanup_policy_dry_run = false
+  dynamic "cleanup_policies" {
+    for_each = local.keep_two_images
+    content {
+      id     = cleanup_policies.key
+      action = cleanup_policies.value.action
+      dynamic "condition" {
+        for_each = cleanup_policies.value.condition[*]
+        content {
+          tag_state  = condition.value.tag_state
+          older_than = condition.value.older_than
+        }
+      }
+      dynamic "most_recent_versions" {
+        for_each = cleanup_policies.value.newest[*]
+        content {
+          keep_count = most_recent_versions.value
+        }
+      }
+    }
+  }
   depends_on = [google_project_service.api]
 }
 
@@ -203,6 +239,7 @@ resource "google_cloud_run_v2_service" "server" {
   deletion_protection  = false
 
   template {
+    labels                           = local.github_deploy ? data.google_cloud_run_v2_service.live[0].template[0].labels : null
     service_account                  = google_service_account.server.email
     timeout                          = "60s"
     max_instance_request_concurrency = 40
@@ -211,7 +248,7 @@ resource "google_cloud_run_v2_service" "server" {
       max_instance_count = 1
     }
     containers {
-      image = local.image
+      image = local.github_deploy ? data.google_cloud_run_v2_service.live[0].template[0].containers[0].image : local.image
       resources {
         limits            = { cpu = "1", memory = "256Mi" }
         cpu_idle          = true
@@ -235,6 +272,7 @@ resource "google_cloud_run_v2_service" "server" {
           DS_AI_ENABLED          = tostring(var.ai_enabled)
           DS_SEARCH_ENGINES      = tostring(var.search_engines)
           DS_PRIVACY_CONTACT     = var.privacy_contact
+          DS_SIGN_IN_DOMAINS     = join(",", var.sign_in_domains)
           DS_UPDATE_GCS          = "${google_storage_bucket.files.name}/companion-releases/"
         }, var.ai_enabled ? { DS_WAKE_SECRET = "projects/${var.project}/secrets/dittospace-wake-tokens" } : {}, var.extra_settings)
         content {
@@ -251,6 +289,11 @@ resource "google_cloud_run_v2_service" "server" {
     google_storage_bucket_iam_member.server,
     google_firebaserules_release.chat,
   ]
+
+  # Which version has the visitors is decided by deploy/deploy.mjs, if you use it. Without it, that is always the newest.
+  lifecycle {
+    ignore_changes = [traffic]
+  }
 }
 
 resource "google_billing_budget" "this" {

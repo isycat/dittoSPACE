@@ -81,6 +81,45 @@ variable "public_url" {
   description = "Your own address, such as https://dittospace.example.com. Empty: the address Google gives the server."
 }
 
+variable "sign_in_domains" {
+  type        = list(string)
+  default     = []
+  description = "Your own addresses that sign people in themselves, such as [\"dittospace.example.com\"]. First do \"Sign in on your own address\" in deploy/OPTIONS.md. Empty: Google shows <project>.firebaseapp.com."
+  validation {
+    condition     = alltrue([for d in var.sign_in_domains : can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", d))])
+    error_message = "Write plain domains, without https:// and without a path."
+  }
+}
+
+variable "hosting_site" {
+  type        = string
+  default     = ""
+  description = "Makes a Firebase Hosting site with this name, for the website on your own domain (public_url). The name must be free across all of Firebase. See \"Your own domain\" in deploy/OPTIONS.md. Empty: none."
+}
+
+variable "preview" {
+  type = object({
+    site   = string
+    domain = string
+  })
+  default     = null
+  description = "Makes a second Hosting site for the newest website from main, on this domain. See \"A preview of main\" in deploy/OPTIONS.md."
+  validation {
+    condition     = var.preview == null || var.hosting_site != ""
+    error_message = "The preview needs hosting_site too."
+  }
+}
+
+variable "deploy_repository_id" {
+  type        = number
+  default     = 0
+  description = "Lets GitHub Actions of this repository deploy: the \"id\" at https://api.github.com/repos/<owner>/<name>. Turn it on only once the server runs. See \"Deploy from GitHub with a tag\" in deploy/OPTIONS.md. 0: off."
+  validation {
+    condition     = var.deploy_repository_id == 0 || var.hosting_site != ""
+    error_message = "Deploying from GitHub also publishes the website, so it needs hosting_site too."
+  }
+}
+
 variable "extra_settings" {
   type        = map(string)
   default     = {}
