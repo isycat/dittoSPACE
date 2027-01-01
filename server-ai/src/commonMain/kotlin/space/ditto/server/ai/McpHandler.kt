@@ -268,6 +268,7 @@ class McpHandler(
             "tools/call" -> {
                 val toolName = req.params["name"]?.jsonPrimitive?.content.orEmpty()
                 val args = req.params["arguments"]?.jsonObject ?: JsonObject(emptyMap())
+                val conversation = conversationOf(req.params)
                 val logName = if (toolName in ALL_TOOL_NAMES) toolName else "unknown"
                 val outcome = logTimed("tool", "$logName $connectionId") {
                     withTimeoutOrNull(toolLimit) {
@@ -276,8 +277,8 @@ class McpHandler(
                                 refuse("ai management disabled", "AI management modules are disabled on this server")
                             }
                             when (toolName) {
-                                "whoami" -> handleWhoami(connectionId, args)
-                                "register" -> handleRegister(connectionId, args)
+                                "whoami" -> handleWhoami(connectionId, args, conversation)
+                                "register" -> handleRegister(connectionId, args, conversation)
                                 else -> {
                                     val actor = resolveActor(connectionId, toolName, args)
                                     coordinators.writeLimits.refusal(actor, toolName, coordinators.budgetOf(actor))
@@ -835,7 +836,12 @@ class McpHandler(
     private suspend fun coordinatorAt(app: String, addressId: String): CoordinatorRecord? =
         addressId.trim().takeIf { it.isNotEmpty() }?.let { a -> coordinators.ofApp(app).firstOrNull { it.addressId == a } }
 
-    private suspend fun handleWhoami(connectionId: String, args: JsonObject): String {
+    /** The id of the conversation that made this call, as Antigravity sends it along. Empty when the app says nothing usable. */
+    private fun conversationOf(params: JsonObject): String =
+        ((params["_meta"] as? JsonObject)?.get(ANTIGRAVITY_CONVERSATION) as? JsonPrimitive)?.contentOrNull.orEmpty()
+            .takeIf { CONVERSATION_ID.matches(it) }.orEmpty()
+
+    private suspend fun handleWhoami(connectionId: String, args: JsonObject, conversation: String): String {
         val actor = resolveActor(connectionId, "whoami", args)
         val isApp = coordinators.isApp(connectionId)
         val rec = coordinators.get(actor)
@@ -844,6 +850,7 @@ class McpHandler(
                 put("coordinator", if (isApp && actor == connectionId) "" else actor)
                 put("project", rec?.project.orEmpty())
                 put("runtime", if (isApp) connectionId else rec?.runtime.orEmpty())
+                if (conversation.isNotEmpty()) put("conversation", conversation)
                 if (isApp) {
                     put("coordinators", buildJsonArray {
                         for (c in coordinators.ofApp(connectionId)) {
@@ -856,7 +863,7 @@ class McpHandler(
         )
     }
 
-    private suspend fun handleRegister(connectionId: String, args: JsonObject): String {
+    private suspend fun handleRegister(connectionId: String, args: JsonObject, conversation: String): String {
         val asked = strArg(args, "project").trim()
         if (asked.isNotEmpty() && SecurityValidators.safePathSegment(asked) == null) refuse("invalid project")
         val known = if (asked.isEmpty()) null else backlog?.listProjects()?.firstOrNull {
@@ -864,7 +871,9 @@ class McpHandler(
         }
         val project = known?.id ?: asked
         val address = args["address"] as? JsonObject
-        val addressId = address?.let { strArg(it, "id") }.orEmpty().trim()
+        // A conversation in Antigravity's cloud cannot look up its own id, so what Antigravity sends along counts there.
+        val sentId = if (strArg(args, "where").trim().lowercase() == "cloud") conversation else ""
+        val addressId = sentId.ifEmpty { address?.let { strArg(it, "id") }.orEmpty().trim() }
         val delivery = address?.let { strArg(it, "delivery") }.orEmpty().trim()
         require(delivery in setOf("", "text")) { "address.delivery can only be text: wakes without text do not work, because a separate run acts in your name" }
         val trigger = address?.let { strArg(it, "trigger") }.orEmpty().trim()
@@ -2395,6 +2404,10 @@ class McpHandler(
     companion object {
         private const val CLAUDE_PROJECT = "chan_"
         private const val MAX_WAKE_PROMPT = 8_000
+
+        /** Antigravity's CLI sends it in `_meta` of every tool call since 1.4.4, see its changelog. */
+        private const val ANTIGRAVITY_CONVERSATION = "antigravity.google/root_conversation_id"
+        private val CONVERSATION_ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
         private const val MAX_PAUSE_REASON = 140
         private const val HEX_CHARS = "0123456789abcdef"
         private val YEAR_PREFIX_RE = Regex("""^(\d{4})-(.+)$""")
@@ -2454,7 +2467,7 @@ class McpHandler(
                     put("where", buildJsonObject { put("type", "string"); put("description", "Where your thread runs: cloud (a Claude project, a Codex cloud thread, an Antigravity cloud conversation) or local (an app on a PC). It decides how wakes reach you.") })
                     put("address", buildJsonObject {
                         put("type", "object")
-                        put("description", "Your claude.ai project, Codex thread or Antigravity conversation. For Codex and Antigravity, id is that thread's or conversation's own id.")
+                        put("description", "Your claude.ai project, Codex thread or Antigravity conversation. For Codex and Antigravity, id is that thread's or conversation's own id. An Antigravity cloud conversation leaves it out: Antigravity sends it along.")
                         put("properties", buildJsonObject {
                             for (k in listOf("kind", "id", "name", "trigger")) {
                                 put(k, buildJsonObject { put("type", "string") })

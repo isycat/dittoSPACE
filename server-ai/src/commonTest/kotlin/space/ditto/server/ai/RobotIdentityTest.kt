@@ -53,12 +53,12 @@ class RobotIdentityTest {
         block()
     }
 
-    private suspend fun ApplicationTestBuilder.call(app: String, tool: String, args: JsonObject): String {
+    private suspend fun ApplicationTestBuilder.call(app: String, tool: String, args: JsonObject, meta: JsonObject? = null): String {
         val body = buildJsonObject {
             put("jsonrpc", "2.0")
             put("id", 1)
             put("method", "tools/call")
-            put("params", buildJsonObject { put("name", tool); put("arguments", args) })
+            put("params", buildJsonObject { put("name", tool); put("arguments", args); meta?.let { put("_meta", it) } })
         }
         val resp = client.post("/mcp") {
             header(HttpHeaders.Authorization, "Bearer tok:$app")
@@ -116,6 +116,27 @@ class RobotIdentityTest {
         assertRefused(register("local", null), "address.id")
         assertTrue("wake_problem" !in register("local", "th_2"))
         assertEquals(listOf("local", "codex-app-server", "th_2"), stored())
+    }
+
+    @Test
+    fun anAntigravityCloudConversationIsKnownByTheIdThatAntigravitySendsAlong() = robotTest {
+        fun meta(id: String) = buildJsonObject { put("antigravity.google/root_conversation_id", id) }
+        val cloud = buildJsonObject { put("project", "alpha"); put("where", "cloud") }
+        suspend fun stored() = robots.get("alpha-antigravity")!!.let { listOf(it.where, it.addressKind, it.addressId) }
+
+        assertRefused(call("antigravity", "register", cloud), "address.id")
+        assertRefused(call("antigravity", "register", cloud, meta("--flag x")), "address.id")
+        assertNull(robots.get("alpha-antigravity"))
+        // The robot's own guess does not count.
+        call("antigravity", "register", JsonObject(cloud + ("address" to address("guess"))), meta("conv_cloud"))
+        assertEquals(listOf("cloud", "antigravity-cloud", "conv_cloud"), stored())
+        call("antigravity", "register", cloud, meta("conv_cloud"))
+        assertEquals(listOf("alpha-antigravity"), robots.ofApp("antigravity").map { it.id })
+        assertTrue("\"conversation\":\"conv_cloud\"" in call("antigravity", "whoami", buildJsonObject {}, meta("conv_cloud")).replace(" ", ""))
+        assertTrue("conversation" !in call("antigravity", "whoami", buildJsonObject {}))
+        // On a PC the robot names its conversation as before.
+        call("antigravity", "register", buildJsonObject { put("project", "alpha"); put("coordinator", "alpha-antigravity"); put("where", "local"); put("address", address("conv_pc")) }, meta("other"))
+        assertEquals(listOf("local", "antigravity-sidecar", "conv_pc"), stored())
     }
 
     @Test
