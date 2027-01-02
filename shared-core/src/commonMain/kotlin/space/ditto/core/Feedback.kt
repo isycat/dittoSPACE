@@ -7,11 +7,15 @@ package space.ditto.core
 enum class FeedbackType(val id: String, val label: String, val itemKind: String, val tag: String?) {
     BUG("bug", "Bug", "bug", "bug-report"),
     FEATURE("feature", "Feature request", "feature", "feature-request"),
+    /** No longer offered, only read: applications already installed still send it and older items have its tag. */
     QUESTION("question", "Question", "task", "question"),
     GENERAL("general", "General", "task", null),
     ;
 
     companion object {
+        /** What a person can choose from. */
+        val CHOICES = listOf(BUG, FEATURE, GENERAL)
+
         /** Null for a missing or unknown value. */
         fun of(id: String?): FeedbackType? = entries.firstOrNull { it.id == id }
     }

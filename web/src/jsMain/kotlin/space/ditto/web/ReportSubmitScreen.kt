@@ -122,7 +122,7 @@ private fun parseStagedReport(d: dynamic): StagedReportView {
     }.orEmpty()
     return StagedReportView(
         token = (d.token as? String).orEmpty(),
-        type = FeedbackType.of(d.type as? String),
+        type = FeedbackType.of(d.type as? String)?.let { if (it in FeedbackType.CHOICES) it else FeedbackType.GENERAL },
         vibe = FeedbackVibe.of(d.vibe as? String),
         project = (d.project as? String).orEmpty(),
         app = (d.app as? String).orEmpty(),
@@ -236,22 +236,24 @@ private fun ReportFiles(files: List<StagedAttachmentInfo>, added: List<AddedFile
 private fun descriptionHint(type: FeedbackType?): String = when (type) {
     FeedbackType.BUG -> "What went wrong, and what did you expect?"
     FeedbackType.FEATURE -> "What would you like to be able to do?"
-    FeedbackType.QUESTION -> "What would you like to know?"
-    FeedbackType.GENERAL, null -> "What would you like to tell us?"
+    FeedbackType.QUESTION, FeedbackType.GENERAL, null -> "What would you like to tell us?"
 }
 
-/** Must be chosen before the feedback can be submitted. */
+/** Must be chosen before the feedback can be submitted. Each type has the icon and color of the item it becomes. */
 @Composable
 private fun TypePicker(selected: FeedbackType?, onSelect: (FeedbackType) -> Unit) {
     Div({ classes("reportpick") }) {
         Span({ classes("lab") }) { Text("Type (required)") }
         Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Type of feedback, required") }) {
-            for (type in FeedbackType.entries) {
+            for (type in FeedbackType.CHOICES) {
                 Button({
                     attr("type", "button")
                     attr("aria-pressed", (type == selected).toString())
                     onClick { onSelect(type) }
-                }) { Text(type.label) }
+                }) {
+                    Span({ classes("kind", type.itemKind) }) { Icon(KIND_ICON.getValue(type.itemKind)) }
+                    Text(type.label)
+                }
             }
         }
     }

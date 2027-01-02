@@ -49,6 +49,7 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 `node web/test/main-address.mjs` opens links at an old address of a website that has two, and checks where they lead.
 `node web/test/topic.mjs` changes a channel's topic in its details.
 `node web/test/archive.mjs` archives and restores a channel.
+`node web/test/feedback.mjs` opens feedback sent by an application, and checks the types offered and what is submitted.
 
 `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 node web/test/rules.mjs` checks with the emulator above who may read which channels under
 `deploy/firestore.rules`. Run it after every change to those rules.
